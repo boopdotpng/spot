@@ -8,7 +8,7 @@ allowed-tools: Bash Monitor
 
 Full reference: `spot help`. Everything is named by uri; `status`, `search` and `library` print them.
 
-- `spot status` first. Exit code 3 means it isn't running: `spot start` (headless, returns once ready; it comes back paused where it was, so `spot set paused=no` if they want music). Never start a second player, and don't `spot quit` unless asked. "not set up yet" means the user has to run `spot` once in a terminal to log in.
+- `spot status` first. Exit code 3 means it isn't running: `spot start` (headless, returns once ready; it comes back paused where it was, so `spot set paused=no` if they want music). Never start a second player, and don't `spot quit` unless asked. "not set up yet" means the user has to run `spot` once in a terminal to set it up.
 - Finding music: `spot search <words>` (songs; `--type album|artist|playlist|show|episode`, `-n 20`, filters like `artist:x year:1997`), or `spot library` for their Liked Songs, playlists and podcasts. Prefer the original over covers and live versions.
 - `spot play <uri>`: a song plays now, then the queue and the list carry on; an album, artist, playlist or show replaces the list (`--from <song uri>` starts it there).
 - `spot queue <uri>...` sets the whole queue in order, so include what's already queued that should stay (from `status`). It plays before the list carries on. `spot queue clear` empties it.

@@ -15,10 +15,9 @@ macOS is tested. The platform-specific code is Now Playing and the media keys in
    `~/Applications/Spot Launcher.app` (it starts at login). The first build takes a few minutes;
    later ones are incremental.
 3. Make sure `~/.local/bin` is on `PATH`.
-4. First run: `spot` in a terminal asks for the Client ID of a Spotify app of the user's own. They
-   create it at https://developer.spotify.com/dashboard with the redirect URI
-   `http://127.0.0.1:19872/login` and **Web API** ticked. Then it logs in through the browser. The
-   user has to do this part; see "First run" in the README.
+4. First run: `spot` in a terminal opens onboarding (`src/onboarding/`), which walks the user
+   through making their own Spotify app, the browser logins, Last.fm and a few settings. The user
+   has to do this part. `spot setup` runs it again.
 
 To update, `git pull` and run `./install.sh` again. It restarts a running player on the new build
 (still playing); an open TUI needs `spot` again.
@@ -40,6 +39,9 @@ To update, `git pull` and run `./install.sh` again. It restarts a running player
   (`tmux new-session -d -x 140 -y 40 target/debug/spot`), drive it with `tmux send-keys` and read
   it with `tmux capture-pane -p`. Inside tmux the cover is drawn in half blocks.
 - The log is at `~/.cache/spot/log` (the previous run's at `log.1`).
+- To try onboarding, point it at a throwaway directory so the real login is left alone:
+  `XDG_CONFIG_HOME=/tmp/x/config XDG_CACHE_HOME=/tmp/x/cache SPOT_NO_BROWSER=1 target/debug/spot`
+  (`SPOT_NO_BROWSER` shows links instead of opening them, as over ssh).
 
 ## Dependencies
 
@@ -52,6 +54,7 @@ To update, `git pull` and run `./install.sh` again. It restarts a running player
 
 Each file starts with a comment saying what it holds.
 
+- `src/onboarding/`: first-run setup and `spot setup` (the Spotify app, logins, Last.fm, settings).
 - `src/main.rs`: startup, the main loop, and the command line's entry point.
 - `src/app.rs`, `src/model.rs`: the player's state and the messages its main loop runs on.
 - `src/views.rs`, `src/artist.rs`, `src/keys.rs`: what the right pane shows, artist pages, and keys.

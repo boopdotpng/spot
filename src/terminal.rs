@@ -178,20 +178,23 @@ impl App {
     }
 }
 
-/// Plain `spot` starts the player if necessary and then attaches. First-run browser approvals
-/// happen here with a terminal, before starting the detached process.
+/// Plain `spot` starts the player if necessary and then attaches. Until spot is set up, it's
+/// onboarding first, in this terminal.
 pub fn launch() -> i32 {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         eprintln!("spot: the TUI needs a terminal; use `spot start` for background playback");
         return 2;
     }
     if UnixStream::connect(sock_path()).is_err() {
-        if let Err(e) = crate::start(true) {
-            eprintln!("spot: {e}");
-            return 1;
-        }
+        let handoff = if onboarding::set_up() { None } else {
+            match onboarding::first_run() {
+                Ok(h) => h,
+                Err(code) => return code,
+            }
+        };
         let code = cli::launch(false);
         if code != 0 { return code; }
+        if let Some(h) = handoff { onboarding::handoff(h); }
     }
     client()
 }

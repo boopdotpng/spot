@@ -3340,6 +3340,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "image",
+ "libc",
  "librespot-core",
  "librespot-metadata",
  "librespot-oauth",

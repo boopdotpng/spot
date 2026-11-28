@@ -66,14 +66,21 @@ if [ "$launcher" = yes ] && [ "$(uname)" = Darwin ]; then
 PLIST
     # ad hoc: enough for an app built on this Mac
     codesign -s - --force "$tmp/Spot Launcher.app" 2>/dev/null
+    # back on afterwards if it was on, or new; off stays off (`spot setup` turns it off)
+    reopen=no
+    if pgrep -x SpotLauncher >/dev/null || [ ! -e "$app" ]; then reopen=yes; fi
     pkill -x SpotLauncher 2>/dev/null || true
     # wait for the old one to exit, or `open` fails (-600)
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x SpotLauncher >/dev/null || break; sleep 0.2; done
     mkdir -p "$(dirname "$app")"
     rm -rf "$app"
     mv "$tmp/Spot Launcher.app" "$app"
-    open "$app"
-    echo "installed $app: ⌥Space opens it (it starts at login)"
+    if [ "$reopen" = yes ]; then
+      open "$app"
+      echo "installed $app: ⌥Space opens it (it starts at login)"
+    else
+      echo "updated $app (it's off; opening it turns it back on)"
+    fi
   fi
 fi
 

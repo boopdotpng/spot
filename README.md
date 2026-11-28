@@ -27,40 +27,38 @@ or takes it out of a ✓ one, and esc goes back), ⌘C copies a link, esc closes
 carry a small heart, and the bar at the bottom has one for the playing song. With the mouse, a
 song plays on a click (⌘-click queues), an album, playlist or artist opens, a row's cover plays it
 whole, and a right click has the rest; two fingers to the right or the mouse's back button go
-back. It starts at login;
+back. It starts at login; `spot setup` turns it off (opening Spot Launcher turns it back on), and
 `defaults write com.github.boopdotpng.spot.launcher hotkey cmd+shift+space` changes its key.
 Using Claude Code or Codex? Point it at this repo and ask it to build and install spot:
 [AGENTS.md](AGENTS.md) tells it how.
 
 ## First run
 
-spot needs a Spotify app of your own (free, takes a minute). On first start it asks for one:
+Run `spot` in a terminal. Until spot is set up, it walks you through it, one step at a time:
 
-1. Open https://developer.spotify.com/dashboard and create an app.
-2. Add the redirect URI `http://127.0.0.1:19872/login`.
-3. Tick **Web API** and save.
-4. Paste the app's Client ID when spot asks for it.
+1. **Your Spotify app.** spot plays through a free developer app of your own; it opens the
+   dashboard and says what to fill in.
+2. **Log in.** Two approvals in the browser: one for your app, one for the audio. Then a song
+   plays, so you know the sound works.
+3. **Last.fm**, if you scrobble (optional; from December 1, 2026, Last.fm's API keys need Last.fm Pro).
+4. **A few choices:** audio quality, even loudness, cache size, theme.
 
-It's saved as `client_id` in `~/.config/spot/config.toml` (delete that line to set up again, or set
-`SPOT_CLIENT_ID` to override). Using a different redirect URI? Set `SPOT_REDIRECT` to match.
-Then log in through the browser; there's one more one-time approval for the audio session.
+Each step is saved as it's done, so stopping part way picks up there next time. `spot setup` goes
+through it again, offering to keep what's set. Over ssh, it shows the links instead of opening
+them: open one on your computer, and paste the address of the page it ends on (which won't load)
+back into the terminal.
+
 To log out, `spot quit` and delete `~/.cache/spot/refresh_token` and
-`~/.cache/spot/credentials.json`; the next `spot` asks again.
+`~/.cache/spot/credentials.json`. `SPOT_CLIENT_ID` overrides the saved app, and `SPOT_REDIRECT`
+the redirect URI (`http://127.0.0.1:19872/login`, which the app must list).
 
-## Last.fm (optional)
+## Last.fm
 
-Skip this section if you don't use Last.fm; scrobbling stays off unless it's set up.
-spot can scrobble what you play to Last.fm:
-
-1. Create an API account at https://www.last.fm/api/account/create with callback URL
-   `http://127.0.0.1:19872/lastfm` (same host and port as `SPOT_REDIRECT`, if you changed it).
-2. Put the API key and shared secret in `~/.config/spot/lastfm`, one per line (or set
-   `LASTFM_API_KEY` and `LASTFM_SECRET`).
-3. `spot quit`, then start spot from a terminal and approve it in the browser (once; the session
-   is kept in `~/.cache/spot/lastfm_session`). Press `enter` to skip the approval and start
-   without scrobbling. Delete that file to stop scrobbling and keep the keys.
-
-To turn scrobbling off without deleting the keys, set `SPOT_LASTFM=off`.
+Scrobbling is on once onboarding has connected Last.fm (`spot setup` turns it on or off). The keys
+are in `~/.config/spot/lastfm`, one per line (or `LASTFM_API_KEY` and `LASTFM_SECRET`);
+`lastfm = false` in [config.toml](docs/config.md) (or `SPOT_LASTFM=off`) turns scrobbling off without
+deleting them: spot never calls Last.fm then. From December 1, 2026, Last.fm's API keys need
+Last.fm Pro, so turn it off if yours lapses.
 
 Last.fm's rules apply: tracks over 30s scrobble once you've played half of them or 4 minutes,
 whichever comes first. Only time actually playing counts, so seeking ahead doesn't. The song
@@ -151,7 +149,7 @@ in every project, copy it from your clone:
 
 `spot start` starts the player in the background with no TUI and returns once it's ready, so a
 script or an agent (Claude Code's Bash tool, say) can start it and carry on; `spot` attaches the
-TUI later. `spot quit` stops it, keeping the resume point. Log in once by running `spot` in a
+TUI later. `spot quit` stops it, keeping the resume point. Set it up once by running `spot` in a
 terminal first. `spot --headless` is the same in the foreground, for a launchd service. Media keys
 and Now Playing work with no TUI attached, and then spot draws nothing.
 

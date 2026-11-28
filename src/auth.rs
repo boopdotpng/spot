@@ -2,38 +2,27 @@
 
 use crate::*;
 
-/// The user's Spotify app client id: env, then config.toml, then a one-time prompt that saves it.
-pub fn client_id(redirect: &str, saved: Option<String>) -> Result<String, String> {
-    if let Ok(id) = std::env::var("SPOT_CLIENT_ID") {
-        return Ok(id);
-    }
-    if let Some(id) = saved {
-        return Ok(id);
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err(NOT_SET_UP.into());
-    }
-    println!("spot needs your own Spotify app (one-time setup, requires Premium):");
-    println!("  1. Open https://developer.spotify.com/dashboard and create an app.");
-    println!("  2. Add this redirect URI: {redirect}");
-    println!("  3. Tick \"Web API\" and save.");
-    println!("  4. Copy the app's Client ID from its settings page.");
-    let id = loop {
-        use std::io::Write;
-        print!("\nClient ID: ");
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("no client id given".into());
-        }
-        let id = line.trim().to_string();
-        if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-            break id;
-        }
-        println!("That doesn't look like a client id (32 hex characters).");
-    };
-    println!("Saved to {}.\n", settings::save_client_id(&id)?.display());
-    Ok(id)
+/// The user's Spotify app client id: env, then config.toml (onboarding saves it there).
+pub fn client_id(saved: Option<String>) -> Result<String, String> {
+    std::env::var("SPOT_CLIENT_ID").ok().or(saved).ok_or_else(|| NOT_SET_UP.into())
+}
+
+/// Over ssh (or with SPOT_NO_BROWSER set): the browser is on another computer, so links are
+/// shown rather than opened, and the page a login lands on is pasted back (onboarding's Waiter).
+pub fn remote() -> bool {
+    ["SPOT_NO_BROWSER", "SSH_CONNECTION", "SSH_TTY"].iter().any(|v| std::env::var_os(v).is_some())
+}
+
+/// Open a page in the browser, unless it's on another computer: false if it didn't.
+pub fn browse(url: &str) -> bool {
+    !remote() && open::that(url).is_ok()
+}
+
+/// An OAuth client that opens its login page in the browser (unless that's on another computer).
+pub fn oauth_client(id: &str, redirect: &str, scopes: Vec<&str>) -> Result<OAuthClient, String> {
+    let b = OAuthClientBuilder::new(id, redirect, scopes);
+    let b = if remote() { b } else { b.open_in_browser() };
+    b.build().map_err(|e| e.to_string())
 }
 
 pub fn save_refresh(path: &PathBuf, tok: &str) {
@@ -59,10 +48,7 @@ pub async fn login(s: &Session, cache: &Cache, creds: Option<Credentials>) -> Re
 /// Streaming + internal APIs need a session from Spotify's own client id. Only needed once:
 /// librespot stores reusable credentials afterwards. Never used for the Web API.
 pub async fn approve_session(cache: &Cache) -> Result<Session, String> {
-    let oauth = OAuthClientBuilder::new(SESSION_CLIENT_ID, SESSION_REDIRECT, vec!["streaming"])
-        .open_in_browser()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let oauth = oauth_client(SESSION_CLIENT_ID, SESSION_REDIRECT, vec!["streaming"])?;
     let t = browser_login(Arc::new(oauth), SESSION_REDIRECT).await?;
     connect(cache, Some(Credentials::with_access_token(t.access_token))).await
 }
@@ -93,13 +79,17 @@ pub async fn browser_login(oauth: Arc<OAuthClient>, redirect: &str) -> Result<li
     match tokio::time::timeout(Duration::from_secs(300), orx).await {
         Ok(r) => r.map_err(|_| "login: aborted".to_string())?,
         Err(_) => {
-            // nobody came back from the browser; poke the listener so it frees the port
-            if let Some(addrs) = reqwest::Url::parse(redirect).ok().and_then(|u| u.socket_addrs(|| None).ok()) {
-                for a in addrs {
-                    let _ = std::net::TcpStream::connect_timeout(&a, Duration::from_secs(1));
-                }
-            }
+            poke(redirect);
             Err("login timed out".into())
+        }
+    }
+}
+
+/// Nobody's coming back from the browser: poke the login's listener so it gives up the port.
+pub fn poke(redirect: &str) {
+    if let Some(addrs) = reqwest::Url::parse(redirect).ok().and_then(|u| u.socket_addrs(|| None).ok()) {
+        for a in addrs {
+            let _ = std::net::TcpStream::connect_timeout(&a, Duration::from_secs(1));
         }
     }
 }

@@ -24,6 +24,7 @@ protobuf = "3.7"
 rand = "0.9"
 md-5 = "0.10"
 open = "5"
+libc = "0.2" # onboarding: catching what librespot prints while a spinner runs
 terminal-colorsaurus = "1"
 toml = { version = "1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }

@@ -1,6 +1,6 @@
 // ~/.config/spot/config.toml, all of it optional. Read once, when the player starts. Anything
 // wrong with it is reported and that setting keeps its default: a typo shouldn't stop the music.
-// The first run writes it with every setting commented out, so the defaults stay spot's to change.
+// Onboarding writes it with every setting commented out, so the defaults stay spot's to change.
 
 use crate::*;
 use toml::{Table, Value};
@@ -13,6 +13,7 @@ const TEMPLATE: &str = "\
 # quality = 320         # 96, 160 or 320 kbps
 # cache_gb = 1.5        # all spot keeps on disk: songs, covers, lists; 0 keeps no songs
 # normalize = true      # play every song at about the same loudness
+# lastfm = true         # scrobble to Last.fm, once `spot setup` has connected it; false never calls it
 
 # Your own colors for the TUI: change a built-in theme, or add one to ctrl+t.
 # [themes.moss.dark]
@@ -20,16 +21,17 @@ const TEMPLATE: &str = "\
 ";
 
 pub struct Settings {
-    pub client_id: Option<String>, // your Spotify app's; the first run saves it here
+    pub client_id: Option<String>, // your Spotify app's; onboarding saves it here
     pub quality: u16, // kbps: 96, 160 or 320
     pub cache_gb: f64, // the whole cache on disk, songs filling what the rest leaves; 0 = no songs
     pub normalize: bool, // Spotify's loudness data evens out songs
+    pub lastfm: bool, // false: Last.fm is never called, even with keys saved
     pub themes: Vec<Family>, // added to the built-in ones, or replacing them by name
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, themes: vec![] }
+        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, themes: vec![] }
     }
 }
 
@@ -55,16 +57,27 @@ pub fn write_template() {
     }
 }
 
-/// Add the client id, keeping what's in the file. At the top: below a [section] it'd belong to that.
-pub fn save_client_id(id: &str) -> Result<PathBuf, String> {
+/// Set a top-level key (`value` as TOML, e.g. `"\"abc\""` or `160`), keeping the rest of the file.
+pub fn set(key: &str, value: &str) -> Result<PathBuf, String> {
     let text = fs::read_to_string(path()).unwrap_or_else(|_| TEMPLATE.into());
     fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
-    fs::write(path(), with_client_id(&text, id)).map_err(|e| e.to_string())?;
+    fs::write(path(), with_setting(&text, key, value)).map_err(|e| e.to_string())?;
     Ok(path())
 }
 
-fn with_client_id(text: &str, id: &str) -> String {
-    format!("client_id = \"{id}\"\n\n{text}")
+/// The file with `key = value`: in place of the key's line (or its commented-out template line),
+/// else at the top. Only above the first [section]: below one it'd belong to that.
+fn with_setting(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let names = |l: &str, k: &str| l.strip_prefix(k).is_some_and(|r| r.trim_start().starts_with('='));
+    let top = text.lines().take_while(|l| !l.trim_start().starts_with('['));
+    let at = top.clone().position(|l| names(l.trim(), key))
+        .or_else(|| top.clone().position(|l| l.trim().strip_prefix('#').is_some_and(|c| names(c.trim(), key))));
+    match at {
+        Some(i) => text.lines().enumerate().map(|(j, l)| format!("{}\n", if i == j { &line } else { l })).collect(),
+        None if text.trim().is_empty() || text.starts_with('#') => format!("{line}\n\n{text}"),
+        None => format!("{line}\n{text}"),
+    }
 }
 
 fn parse(text: &str) -> (Settings, Vec<String>) {
@@ -87,6 +100,8 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             },
             ("normalize", Value::Boolean(b)) => s.normalize = *b,
             ("normalize", _) => bad.push("normalize: true or false".into()),
+            ("lastfm", Value::Boolean(b)) => s.lastfm = *b,
+            ("lastfm", _) => bad.push("lastfm: true or false".into()),
             ("themes", Value::Table(themes)) => {
                 for (name, t) in themes {
                     match t {
@@ -155,15 +170,29 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((s.quality, s.cache_gb), (d.quality, d.cache_gb));
         assert_eq!(s.normalize, d.normalize);
+        assert_eq!(s.lastfm, d.lastfm);
         assert_eq!(s.themes.len(), 1);
     }
 
     #[test]
     fn client_id_lands_above_any_section() {
-        let (s, bad) = parse(&with_client_id("quality = 160\n[themes.mine.dark]\nerr = \"#ff0000\"\n", "abc123"));
+        let (s, bad) = parse(&with_setting("quality = 160\n[themes.mine.dark]\nerr = \"#ff0000\"\n", "client_id", "\"abc123\""));
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(s.client_id.as_deref(), Some("abc123"));
         assert_eq!(s.quality, 160);
+    }
+
+    #[test]
+    fn a_setting_replaces_its_line_or_its_template_line() {
+        let t = with_setting(TEMPLATE, "quality", "160");
+        assert!(t.contains("\nquality = 160\n") && !t.contains("# quality"), "{t}");
+        assert_eq!(parse(&t).0.quality, 160);
+        let t = with_setting(&t, "quality", "96");
+        assert_eq!(t.matches("quality").count(), 1);
+        assert_eq!(parse(&t).0.quality, 96);
+        // a key in a section isn't the top-level one
+        let t = with_setting("[themes.x.dark]\nnormalize = 1\n", "normalize", "false");
+        assert!(t.starts_with("normalize = false\n"), "{t}");
     }
 
     #[test]
@@ -198,6 +227,8 @@ mod tests {
     fn normalize() {
         assert!(Settings::default().normalize);
         assert!(!parse("normalize = false").0.normalize);
+        assert!(!parse("lastfm = false").0.lastfm);
+        assert_eq!(parse("lastfm = \"off\"").1.len(), 1);
         assert_eq!(parse("normalize = 1").1.len(), 1);
     }
 

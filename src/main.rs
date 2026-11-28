@@ -46,6 +46,7 @@ mod launch;
 mod lists;
 mod metadata;
 mod model;
+mod onboarding;
 mod nowplaying;
 mod playback;
 mod save;
@@ -72,7 +73,7 @@ use ui::*;
 use webapi::*;
 
 // Each user brings their own Spotify developer app (the shared librespot client id is permanently
-// rate limited): SPOT_CLIENT_ID, else client_id in config.toml, else asked for on first run.
+// rate limited): SPOT_CLIENT_ID, else client_id in config.toml, which onboarding saves.
 // SPOT_REDIRECT overrides the redirect, which must be registered on the app.
 const REDIRECT: &str = "http://127.0.0.1:19872/login";
 const SCOPES: &[&str] = &[
@@ -93,7 +94,7 @@ const API: &str = "https://api.spotify.com/v1";
 const SKIP_SETTLE: Duration = Duration::from_millis(500);
 /// View key of the queue (`Q`); has a colon, so it's never a playlist id.
 const QUEUE_KEY: &str = "queue:";
-const NOT_SET_UP: &str = "not set up yet: run `spot` once in a terminal to log in";
+const NOT_SET_UP: &str = "not set up yet: run `spot` in a terminal to set it up";
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -194,6 +195,7 @@ fn main() {
         // the TUI, starting the player in the background first if it isn't running
         None => std::process::exit(terminal::launch()),
         Some("--headless") if args.len() == 1 => player(),
+        Some("setup") if args.len() == 1 => std::process::exit(onboarding::again()),
         Some("clean") if args.len() == 1 => std::process::exit(clean_cache()),
         Some("-v" | "--version") if args.len() == 1 => println!("spot {}", env!("CARGO_PKG_VERSION")),
         Some(c) if cli::COMMANDS.contains(&c) => std::process::exit(cli::client(args)),
@@ -223,9 +225,8 @@ fn player() {
         Err(_) => None,
     };
     init_log();
-    let main_loop = std::thread::spawn(move || match start(false) {
-        Ok(Some((app, rx))) => run(app, rx),
-        Ok(None) => {}
+    let main_loop = std::thread::spawn(move || match start() {
+        Ok((app, rx)) => run(app, rx),
         Err(e) => {
             log::error!("exiting: {e}");
             eprintln!("spot: {e}");
@@ -273,10 +274,8 @@ fn run(mut app: App, rx: mpsc::Receiver<Msg>) {
     app.shutdown()
 }
 
-/// Log in and start the player: the app and the channel it runs on. `setup_only` completes the
-/// interactive first-run approvals in a terminal, then stops (None), before `spot` starts the
-/// player in the background.
-pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, String> {
+/// Start the player with the logins onboarding saved: the app and the channel it runs on.
+pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -287,7 +286,6 @@ pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, Str
     let handle: &'static tokio::runtime::Handle = Box::leak(Box::new(rt.handle().clone()));
     std::mem::forget(handle.enter());
 
-    settings::write_template();
     let (mut settings, problems) = settings::load();
     use_themes(std::mem::take(&mut settings.themes));
     problems.iter().for_each(|p| log::warn!("{p}"));
@@ -310,44 +308,18 @@ pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, Str
     let refresh_path = dir.join("refresh_token");
 
     let redirect = std::env::var("SPOT_REDIRECT").unwrap_or_else(|_| REDIRECT.into());
-    let client_id = client_id(&redirect, settings.client_id.take())?;
-    let oauth = OAuthClientBuilder::new(&client_id, &redirect, SCOPES.to_vec())
-        .open_in_browser()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client_id = client_id(settings.client_id.take())?;
+    let oauth = oauth_client(&client_id, &redirect, SCOPES.to_vec())?;
 
-    // Web API token: refreshed lazily from the saved refresh token; browser login only the first time.
-    let saved = fs::read_to_string(&refresh_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    // a terminal can log in; `spot start` can't
-    let interactive = std::io::stdin().is_terminal();
-    let tok = match saved {
-        Some(refresh) => Tok { access: String::new(), refresh, exp: Instant::now(), failed_login: None },
-        None if !interactive => return Err(NOT_SET_UP.into()),
-        None => {
-            println!("Log in to Spotify in your browser (opening now)…");
-            let t = rt.block_on(oauth.get_access_token_async()).map_err(|e| format!("login: {e}"))?;
-            if !t.refresh_token.is_empty() {
-                save_refresh(&refresh_path, &t.refresh_token);
-            }
-            Tok { access: t.access_token, refresh: t.refresh_token, exp: t.expires_at, failed_login: None }
-        }
-    };
-
-    // The audio session connects in the background unless this is the first run.
-    let first_session = if cache.credentials().is_none() {
-        if !interactive {
-            return Err(NOT_SET_UP.into());
-        }
-        println!("One more browser approval for the audio session…");
-        Some(rt.block_on(approve_session(&cache))?)
-    } else {
-        None
-    };
-    let session = first_session.clone().unwrap_or_else(|| Session::new(SessionConfig::default(), Some(cache.clone())));
+    // Web API token: refreshed lazily from the saved refresh token
+    let refresh = fs::read_to_string(&refresh_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or(NOT_SET_UP)?;
+    let tok = Tok { access: String::new(), refresh, exp: Instant::now(), failed_login: None };
+    // the audio session connects in the background
+    let session = Session::new(SessionConfig::default(), Some(cache.clone()));
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let http = reqwest::Client::new();
-    let lastfm = lastfm_setup(&rt, &http, &redirect, tx.clone());
+    let lastfm = lastfm_setup(&http, settings.lastfm, tx.clone());
     let api = Arc::new(Api {
         http,
         oauth: Arc::new(oauth),
@@ -357,9 +329,6 @@ pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, Str
         tx: tx.clone(),
     });
 
-    if setup_only {
-        return Ok(None);
-    }
     if let Some(fm) = lastfm.clone() {
         rt.spawn(async move { fm.drain().await }); // whatever didn't get sent last time
     }
@@ -385,10 +354,8 @@ pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, Str
         move || backend(None, AudioFormat::default()),
     );
 
-    let (sess, _) = tokio::sync::watch::channel(first_session.clone());
-    if first_session.is_none() {
-        rt.spawn(start_session(session, cache.clone(), tx.clone()));
-    }
+    let (sess, _) = tokio::sync::watch::channel(None);
+    rt.spawn(start_session(session, cache.clone(), tx.clone()));
     rt.spawn(load_playlists(api.clone(), tx.clone()));
     rt.spawn(refresh_liked(api.clone(), tx.clone()));
     rt.spawn(load_shows(api.clone(), tx.clone()));
@@ -506,7 +473,7 @@ pub fn start(setup_only: bool) -> Result<Option<(App, mpsc::Receiver<Msg>)>, Str
     }
     app.restore_upnext();
     app.open_playlist(0);
-    Ok(Some((app, rx)))
+    Ok((app, rx))
 }
 
 impl App {

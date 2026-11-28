@@ -291,6 +291,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var query: String { field.stringValue.trimmingCharacters(in: .whitespaces) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // `spot setup` turning the launcher off: no longer a login item, and gone. Opening the
+        // app again turns it back on.
+        if CommandLine.arguments.contains("--disable") {
+            try? SMAppService.mainApp.unregister()
+            NSApp.terminate(nil)
+            return
+        }
         panel = Panel(contentRect: NSRect(x: 0, y: 0, width: width + 2 * margin, height: height),
                       styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
         panel.isFloatingPanel = true

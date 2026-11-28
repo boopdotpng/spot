@@ -20,6 +20,7 @@ status, search and library print them (open.spotify.com links work too).
                              Exit code 3 from any command means it isn't running
   spot --headless            the same in the foreground, for a launchd / systemd service
   spot quit                  stop it (the next start is paused where it was)
+  spot setup                 set up again: the Spotify app, login, Last.fm, settings
   spot clean                 clear cached songs, lists and covers (keeps the login)
   spot -v, --version         which spot this is
   spot status [-n 5]         what's playing, the list it's from, shuffle, repeat, volume, the
@@ -127,8 +128,7 @@ pub fn launch(say: bool) -> i32 {
         }
         return 0;
     }
-    let id = std::env::var_os("SPOT_CLIENT_ID").is_some() || settings::load().0.client_id.is_some();
-    if !id || !cache_dir().join("refresh_token").exists() || !cache_dir().join("credentials.json").exists() {
+    if !onboarding::set_up() {
         eprintln!("spot: {NOT_SET_UP}");
         return 1;
     }
@@ -199,6 +199,15 @@ fn quit() -> i32 {
         eprintln!("spot: asked it to quit, but it's still running");
         1
     }
+}
+
+/// A request to the running player, printing nothing: its reply, if it said yes.
+pub fn quiet(args: &[&str]) -> Option<String> {
+    let conn = UnixStream::connect(sock_path()).ok()?;
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+    (&conn).write_all(format!("{}\n", args.join("\t")).as_bytes()).ok()?;
+    let mut lines = BufReader::new(&conn).lines().map_while(Result::ok);
+    (lines.next()? == "0").then(|| lines.collect::<Vec<_>>().join("\n"))
 }
 
 fn connect() -> Result<UnixStream, i32> {

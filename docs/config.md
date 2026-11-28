@@ -3,7 +3,7 @@
 spot reads `~/.config/spot/config.toml` (`$XDG_CONFIG_HOME/spot/config.toml` if that's set). The
 file is optional, and so is every key in it.
 
-The first launch writes it with every setting commented out; uncomment one to change it. Leaving
+Onboarding writes it with every setting commented out, and sets the ones you change; uncomment one to change it. Leaving
 them commented means you pick up new defaults.
 
 spot reads it when the player starts, so run `spot quit` and start it again after editing it. A
@@ -14,16 +14,18 @@ keeps its default.
 
 | Key | Default | Values | What it does |
 | --- | --- | --- | --- |
-| `client_id` | none | your Spotify app's client id, in quotes | Saved here by the first-run setup. `SPOT_CLIENT_ID` overrides it. |
+| `client_id` | none | your Spotify app's client id, in quotes | Saved here by onboarding (`spot setup`). `SPOT_CLIENT_ID` overrides it. |
 | `quality` | `320` | `96`, `160`, `320` | Audio quality in kbps. 320 is the most librespot can stream. |
 | `cache_gb` | `1.5` | `0` or above; decimals work | How much spot keeps on disk in `~/.cache/spot`, all told. Covers get a tenth of it, least recently shown dropped first; played songs fill what the rest leaves, least recently played dropped first. `0` keeps no songs. `audio_cache_gb`, its old name, still works. `SPOT_CACHE_GB` overrides it. |
 | `normalize` | `true` | `true`, `false` | Play every song at about the same loudness, using Spotify's loudness data. |
+| `lastfm` | `true` | `true`, `false` | Scrobble to Last.fm, once `spot setup` has connected it. `false` never calls Last.fm, keys saved or not (from December 1, 2026, Last.fm's API keys need Last.fm Pro). |
 
 ```toml
 client_id = "0123456789abcdef0123456789abcdef"
 quality = 320
 cache_gb = 1.5
 normalize = true
+lastfm = false
 ```
 
 `client_id` goes above any section, like every key in this table. Installs from before

@@ -1,6 +1,6 @@
 // Last.fm scrobbling, optional: on when ~/.config/spot/lastfm holds an API key and shared secret (one per
-// line), or LASTFM_API_KEY / LASTFM_SECRET are set. The session key from the one-time browser
-// login is kept in ~/.cache/spot/lastfm_session. Plays are queued in ~/.cache/spot/scrobbles
+// line), or LASTFM_API_KEY / LASTFM_SECRET are set. Onboarding saves them. The session key from the
+// one-time browser login is kept in ~/.cache/spot/lastfm_session. Plays are queued in ~/.cache/spot/scrobbles
 // first, so ones that couldn't be sent (offline, quit mid-request) go out later.
 
 use crate::*;
@@ -76,43 +76,37 @@ fn session_path() -> PathBuf {
     cache_dir().join("lastfm_session")
 }
 
-/// The browser login, then the session key it gives, saved for next time.
-fn lastfm_login(rt: &tokio::runtime::Handle, http: &reqwest::Client, key: &str, secret: &str, redirect: &str) -> Result<String, String> {
-    let token = lastfm_token(key, redirect)?;
+/// The browser login, then the session key it gives, saved for next time. `cancelled` is asked
+/// every ~100ms while it waits.
+pub fn lastfm_login(rt: &tokio::runtime::Handle, http: &reqwest::Client, key: &str, secret: &str, redirect: &str, cancelled: &mut dyn FnMut() -> bool) -> Result<String, String> {
+    let token = lastfm_token(key, redirect, cancelled)?;
     let v = rt.block_on(lastfm_call(http, key, secret, "auth.getSession", vec![("token".into(), token)])).map_err(|(_, e)| e)?;
     let sk = v["session"]["key"].as_str().ok_or("no session key in reply")?.to_string();
     save_refresh(&session_path(), &sk);
     Ok(sk)
 }
 
-/// Scrobbling, if set up. Logs in through the browser the first time; a failed or skipped login
-/// just means no scrobbling this run.
-pub fn lastfm_setup(rt: &tokio::runtime::Runtime, http: &reqwest::Client, redirect: &str, tx: mpsc::Sender<Msg>) -> Option<Arc<LastFm>> {
+pub fn lastfm_connected() -> bool {
+    fs::read_to_string(session_path()).is_ok_and(|s| !s.trim().is_empty())
+}
+
+/// Scrobbling, if set up, connected (onboarding does the browser login) and not turned off
+/// (`lastfm = false`): None means nothing ever calls Last.fm.
+pub fn lastfm_setup(http: &reqwest::Client, on: bool, tx: mpsc::Sender<Msg>) -> Option<Arc<LastFm>> {
+    if !on {
+        log::info!("last.fm is off in config.toml");
+        return None;
+    }
     let (key, secret) = lastfm_creds()?;
-    let sk = match fs::read_to_string(session_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        Some(sk) => sk,
-        None if !std::io::stdin().is_terminal() => {
-            log::warn!("last.fm isn't connected yet, and there's no terminal to ask in; not scrobbling");
-            return None;
-        }
-        None => match lastfm_login(rt.handle(), http, &key, &secret, redirect) {
-            Ok(sk) => {
-                println!("Last.fm connected.\n");
-                sk
-            }
-            Err(e) => {
-                log::warn!("last.fm login: {e}");
-                println!("Last.fm login {}; not scrobbling this time (SPOT_LASTFM=off stops asking).\n",
-                    if e == "skipped" { e } else { format!("failed ({e})") });
-                return None;
-            }
-        },
+    let Some(sk) = fs::read_to_string(session_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        log::warn!("last.fm has keys but isn't connected; `spot setup` connects it. Not scrobbling");
+        return None;
     };
     Some(LastFm::new(http.clone(), key, secret, sk, tx))
 }
 
 /// Browser approval: Last.fm redirects to <redirect host>/lastfm?token=…, caught here.
-pub fn lastfm_token(key: &str, redirect: &str) -> Result<String, String> {
+fn lastfm_token(key: &str, redirect: &str, cancelled: &mut dyn FnMut() -> bool) -> Result<String, String> {
     use std::io::{BufRead, Write};
     let mut cb = reqwest::Url::parse(redirect).map_err(|e| e.to_string())?;
     cb.set_path("/lastfm");
@@ -122,30 +116,15 @@ pub fn lastfm_token(key: &str, redirect: &str) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let auth = reqwest::Url::parse_with_params("https://www.last.fm/api/auth/", [("api_key", key), ("cb", cb.as_str())])
         .map_err(|e| e.to_string())?;
-    println!("Log in to Last.fm in your browser (opening now), or press enter to skip…");
-    if open::that(auth.as_str()).is_err() {
-        println!("Open {auth}");
+    if !browse(auth.as_str()) {
+        println!("Browse to: {auth}"); // onboarding's spinner shows it as a link
     }
-    // enter skips: a line on stdin (the thread is left behind, reading, until spot exits; the
-    // terminal is only borrowed for setup, so that's soon)
-    let skip = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = skip.clone();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    let skipped = || {
-        std::thread::sleep(Duration::from_millis(100));
-        skip.load(std::sync::atomic::Ordering::Relaxed)
-    };
     let deadline = Instant::now() + Duration::from_secs(300);
     while Instant::now() < deadline {
         let mut c = match listener.accept() {
             Ok((c, _)) => c,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if skipped() {
+                if cancelled() {
                     return Err("skipped".into());
                 }
                 continue;
