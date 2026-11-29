@@ -1,6 +1,6 @@
 [package]
 name = "spot"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 description = "Tiny Spotify TUI, with a command line"
 repository = "https://github.com/boopdotpng/spot"
