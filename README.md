@@ -12,12 +12,15 @@ the TUI attaches to it from any terminal. Needs Spotify Premium and an Apple Sil
 With [Homebrew](https://brew.sh):
 
     brew tap boopdotpng/spot
+    brew trust boopdotpng/spot
     brew install --cask spot
 
 That installs `spot`, and the ⌥Space launcher to `/Applications`; both are signed and notarized
 by Apple. `brew upgrade --cask spot` updates them together and restarts a running player on the
-new build, still playing. (`--cask` matters: Homebrew has an unrelated `spot` formula.) Then run
-`spot` in a terminal: see [First run](#first-run).
+new build, still playing. `brew trust` is Homebrew's step for a tap that isn't its own, and
+`--cask` matters: Homebrew has an unrelated `spot` formula. `brew install --cask
+boopdotpng/spot/spot` does all three in one line. Then run `spot` in a terminal: see
+[First run](#first-run).
 
 ### Build from source
 
