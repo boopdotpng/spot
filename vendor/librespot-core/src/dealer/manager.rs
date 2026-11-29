@@ -153,12 +153,13 @@ impl DealerManager {
         // and the token is expired we will just get 401 error
         let get_url = move || Self::get_url(session.clone());
 
+        // spot patch: launched in the background, so a first connect that fails is retried like
+        // a dropped one (every 10 seconds). `launch` gave up on it, and took the builder with it,
+        // so the session could never have a dealer: Spotify's dealer often hangs up mid-handshake.
         let dealer = self
             .lock(move |inner| inner.builder.take())
             .ok_or(DealerError::BuilderNotAvailable)?
-            .launch(get_url, None)
-            .await
-            .map_err(DealerError::LaunchFailure)?;
+            .launch_in_background(get_url, None);
 
         self.lock(|inner| inner.dealer.set(dealer))
             .map_err(|_| DealerError::CouldNotSetDealer)?;

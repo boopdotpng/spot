@@ -9,6 +9,8 @@ Spotify rate-limits audio key requests per account: a burst of about 8, then rou
 - `src/audio_key.rs`: retries `0 2` refusals and timeouts for up to 40 seconds, with backoff capped at 2 seconds. Refused requests don't seem to count against the limit. Other codes (`0 1`) fail at once. After giving up on a file, it fails at once for 10 seconds, so the player's second request doesn't wait another 40. A request still retrying stops once a newer one is refused too, so the next key Spotify hands out goes to the track skipped to, not one skipped past.
 - `src/cache.rs`: keys are cached in `~/.cache/spot/keys/` (a key never changes), so replays don't use the limit at all.
 
+- `src/dealer/manager.rs`: the dealer (the websocket spot's Spotify Connect device listens on) starts in the background, so a first connection Spotify drops (it often hangs up mid-TLS-handshake) is retried every 10 seconds, like a later disconnect. Stock librespot gave up on it, and the session could never get a dealer.
+
 Three smaller changes keep builds quick, quiet and lean:
 
 - `src/http_client.rs`: no hyper-proxy2. It wrapped every HTTP request in a proxy connector, even with no proxy set, and pulled in a second, older TLS stack (rustls 0.22, webpki 0.22, and 11 more crates). spot never sets a proxy; one set anyway is logged and ignored for HTTP. The connection to Spotify's access point still honors it (`src/proxytunnel.rs`, which needs no crates).
