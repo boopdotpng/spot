@@ -84,14 +84,15 @@ pub fn step(cx: &Cx) -> Step<String> {
     Ok(picked.join(" · "))
 }
 
-/// The ⌥Space launcher, if it's installed: on (running, and starting at login) or off. None
-/// without it.
+/// The ⌥Space launcher, if it's installed (by install.sh or Homebrew): on (running, and starting
+/// at login) or off. None without it.
 fn launcher() -> Step<Option<bool>> {
     use std::process::{Command, Stdio};
-    let app = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Applications/Spot Launcher.app");
-    if !app.exists() {
+    // install.sh puts it in ~/Applications, the Homebrew cask in /Applications
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Applications/Spot Launcher.app");
+    let Some(app) = [home, PathBuf::from("/Applications/Spot Launcher.app")].into_iter().find(|a| a.exists()) else {
         return Ok(None);
-    }
+    };
     let running = || Command::new("pgrep").args(["-x", "SpotLauncher"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
     let on = running();
     gap();

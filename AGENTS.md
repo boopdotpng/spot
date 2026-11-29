@@ -28,8 +28,9 @@ To update, `git pull` and run `./install.sh` again. It restarts a running player
   `target/debug/spot`. An incremental debug build takes about a second.
 - Run `./install.sh` only once, at the end, when the change is finished and the user wants it
   installed. Don't run it, or `cargo build --release`, to check each step.
-- Never build `--profile dist` locally. It's the fully optimized build releases ship, and a
-  single rebuild takes several minutes.
+- Never build `--profile dist` locally, except through `./release.sh` when the user asks for a
+  release. It's the fully optimized build releases ship, and a single rebuild takes several
+  minutes.
 - Don't hide cargo's output with `grep`. Pipe it through `tail` instead, so a "Blocking waiting
   for file lock" message still shows.
 - Only one player runs at a time: it holds a lock in `~/.cache/spot`. `target/debug/spot` attaches
@@ -74,5 +75,7 @@ Each file starts with a comment saying what it holds.
 - `src/launch.rs`: what the ⌥Space launcher asks the player (`spot launcher …`, tab-separated).
 - `mac/Launcher.swift`: the ⌥Space launcher, plain AppKit on Liquid Glass. Keep it redrawing
   rarely: redrawing its card twice a second held ~100 MB of window server buffers.
-- `install.sh`: builds and installs spot and the launcher.
+- `install.sh`: builds and installs spot and the launcher (`mac/build-launcher.sh`).
+- `release.sh`: a release: signed, notarized, published, and the Homebrew cask
+  (boopdotpng/homebrew-spot) updated. README.md's Releasing says how.
 - `docs/skills/spot/SKILL.md`: the Claude Code skill for driving spot from the command line.

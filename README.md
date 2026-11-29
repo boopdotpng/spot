@@ -9,15 +9,33 @@ the TUI attaches to it from any terminal. Needs Spotify Premium and an Apple Sil
 
 ## Install
 
-Build it from source. You need a Rust toolchain (https://rustup.rs) and the Xcode command line
-tools (`xcode-select --install`):
+With [Homebrew](https://brew.sh):
+
+    brew tap boopdotpng/spot
+    brew install --cask spot
+
+That installs `spot`, and the ⌥Space launcher to `/Applications`; both are signed and notarized
+by Apple. `brew upgrade --cask spot` updates them together and restarts a running player on the
+new build, still playing. (`--cask` matters: Homebrew has an unrelated `spot` formula.) Then run
+`spot` in a terminal: see [First run](#first-run).
+
+### Build from source
+
+You need a Rust toolchain (https://rustup.rs) and the Xcode command line tools
+(`xcode-select --install`):
 
     git clone https://github.com/boopdotpng/spot && spot/install.sh
 
 That installs `spot` to `~/.local/bin` (set `SPOT_INSTALL_DIR` to change), and the ⌥Space
 launcher to `~/Applications` (`--no-launcher` leaves it out). The first build takes a few
 minutes. To update, `git pull` and run `install.sh` again: it restarts a running player on the
-new build, still playing.
+new build, still playing. Use one or the other: with both, the launcher starts the one in
+`~/.local/bin`.
+
+Using Claude Code or Codex? Point it at this repo and ask it to build and install spot:
+[AGENTS.md](AGENTS.md) tells it how.
+
+### The launcher
 
 The launcher is a Spotlight-style bar on Liquid Glass: ⌥Space from any app, type, ⏎ plays (⌘⏎
 queues, → opens an album, playlist or artist, and typing inside one finds among its songs (← or esc
@@ -29,8 +47,6 @@ song plays on a click (⌘-click queues), an album, playlist or artist opens, a 
 whole, and a right click has the rest; two fingers to the right or the mouse's back button go
 back. It starts at login; `spot setup` turns it off (opening Spot Launcher turns it back on), and
 `defaults write com.github.boopdotpng.spot.launcher hotkey cmd+shift+space` changes its key.
-Using Claude Code or Codex? Point it at this repo and ask it to build and install spot:
-[AGENTS.md](AGENTS.md) tells it how.
 
 ## First run
 
@@ -220,15 +236,16 @@ Audio quality, the song cache's size, loudness normalization and your own colors
 ## Releasing
 
 Bump `version` in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), commit, then
-write the release notes (markdown) and tag with them, and push:
+write the release notes (markdown) and tag with them:
 
-    git tag -a v1.1.0 --cleanup=verbatim -F notes.md && git push origin master v1.1.0
+    git tag -a v2.3.1 --cleanup=verbatim -F notes.md
 
 (`--cleanup=verbatim` keeps the `## ` headings, which git would otherwise strip as comments.)
-
-The release workflow is turned off for now (`gh workflow enable release` turns it back on). When
-it's on, it builds spot for Apple Silicon on each tag (with `cargo build --profile dist`:
-the fully optimized build, which `install.sh` skips to rebuild in seconds) and publishes it as
-`spot-aarch64-apple-darwin.tar.gz` on the release, with the tag's message as its notes (a tag without one fails the
-release). Pushes to master also build (no release) to keep the Rust cache warm; changes to only
-`.md` files skip CI.
+Then `./release.sh`. It builds spot with `--profile dist` (the fully optimized build, a few
+minutes) and the launcher, signs both with the Developer ID, has Apple notarize them, staples
+the launcher, and publishes the release: `spot-X.zip` (both, for the cask) and
+`Spot-Launcher.zip` (the launcher alone), with the tag's message as the notes. It pushes master and
+the tag, and points the cask in [homebrew-spot](https://github.com/boopdotpng/homebrew-spot) at
+the new zip. It needs the `Developer ID Application` identity in the keychain and notarytool's
+`spot-notary` profile (`xcrun notarytool store-credentials`); `SPOT_SIGN_ID`, `SPOT_NOTARY` and
+`SPOT_TAP_DIR` change them. The GitHub release workflow is off (`gh workflow enable release`).

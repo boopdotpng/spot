@@ -45,27 +45,9 @@ if [ "$launcher" = yes ] && [ "$(uname)" = Darwin ]; then
     echo "skipped the ⌥Space launcher: no swiftc (xcode-select --install)"
   else
     app="$HOME/Applications/Spot Launcher.app"
-    version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")"
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    contents="$tmp/Spot Launcher.app/Contents"
-    mkdir -p "$contents/MacOS"
-    swiftc -O -swift-version 5 -target arm64-apple-macos14 -o "$contents/MacOS/SpotLauncher" "$root/mac/Launcher.swift"
-    cat > "$contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.github.boopdotpng.spot.launcher</string>
-  <key>CFBundleName</key><string>Spot Launcher</string>
-  <key>CFBundleExecutable</key><string>SpotLauncher</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
-</dict></plist>
-PLIST
-    # ad hoc: enough for an app built on this Mac
-    codesign -s - --force "$tmp/Spot Launcher.app" 2>/dev/null
+    "$root/mac/build-launcher.sh" "$tmp/Spot Launcher.app"
     # back on afterwards if it was on, or new; off stays off (`spot setup` turns it off)
     reopen=no
     if pgrep -x SpotLauncher >/dev/null || [ ! -e "$app" ]; then reopen=yes; fi
