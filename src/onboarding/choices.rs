@@ -40,10 +40,29 @@ pub fn step(cx: &Cx) -> Step<String> {
     }
     gap();
 
+    let connect = yes("Show spot in your other Spotify apps (Spotify Connect)?", now.connect)?;
+    if connect != now.connect {
+        settings::set("connect", &connect.to_string())?;
+    }
+    let mut name = now.device_name.clone();
+    if connect {
+        name = ask_until("Device name", Some(&now.device_name), None, |a| match a.trim() {
+            "" => Err("a name, like spot".into()),
+            n => Ok(n.to_string()),
+        })?;
+        if name != now.device_name {
+            settings::set("device_name", &toml_string(&name))?;
+        }
+    }
+    gap();
+
     let theme = theme(now.themes)?;
     let mut picked = vec![format!("{quality} kbps"), format!("{} GB cache", gb_text(gb)), theme];
     if normalize {
         picked.insert(1, "even loudness".into());
+    }
+    if connect {
+        picked.push(format!("Connect as “{name}”"));
     }
 
     if let Some(on) = launcher()? {
@@ -91,6 +110,21 @@ fn launcher() -> Step<Option<bool>> {
     Ok(Some(want))
 }
 
+/// `s` as a TOML string, quoted.
+fn toml_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn gb_text(gb: f64) -> String {
     let s = format!("{gb:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -117,4 +151,17 @@ fn theme(custom: Vec<Family>) -> Step<String> {
         let _ = fs::write(cache_dir().join("theme"), &all[i].0);
     }
     Ok(all[i].0.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_come_back_from_toml_as_typed() {
+        for name in ["spot", "Anu's \"Mac\"", r"back\slash", "tab\there", "café ♪"] {
+            let t: toml::Table = format!("device_name = {}", toml_string(name)).parse().unwrap();
+            assert_eq!(t["device_name"].as_str(), Some(name));
+        }
+    }
 }

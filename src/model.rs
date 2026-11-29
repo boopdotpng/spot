@@ -281,6 +281,7 @@ pub enum Msg {
     Saved(Saved), // songs went into (or out of) Liked Songs and playlists
     Has { key: String, uri: String, has: bool }, // whether a list (`liked`, a playlist id) has a song, as Spotify says
     LikedSongs(Arc<Vec<Track>>), // Liked Songs, refreshed in the background
+    Remote(connect::Remote), // a command from another Spotify app (Spotify Connect)
     Quit, // SIGTERM / SIGINT, or `spot quit`
 }
 

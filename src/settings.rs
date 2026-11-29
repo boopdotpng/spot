@@ -14,6 +14,8 @@ const TEMPLATE: &str = "\
 # cache_gb = 1.5        # all spot keeps on disk: songs, covers, lists; 0 keeps no songs
 # normalize = true      # play every song at about the same loudness
 # lastfm = true         # scrobble to Last.fm, once `spot setup` has connected it; false never calls it
+# connect = true        # show up in your other Spotify apps' device lists (Spotify Connect)
+# device_name = \"spot\" # what they call it
 
 # Your own colors for the TUI: change a built-in theme, or add one to ctrl+t.
 # [themes.moss.dark]
@@ -26,12 +28,14 @@ pub struct Settings {
     pub cache_gb: f64, // the whole cache on disk, songs filling what the rest leaves; 0 = no songs
     pub normalize: bool, // Spotify's loudness data evens out songs
     pub lastfm: bool, // false: Last.fm is never called, even with keys saved
+    pub connect: bool, // a Spotify Connect device the other apps can play on and control
+    pub device_name: String, // what they call it
     pub themes: Vec<Family>, // added to the built-in ones, or replacing them by name
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, themes: vec![] }
+        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, connect: true, device_name: "spot".into(), themes: vec![] }
     }
 }
 
@@ -102,6 +106,10 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             ("normalize", _) => bad.push("normalize: true or false".into()),
             ("lastfm", Value::Boolean(b)) => s.lastfm = *b,
             ("lastfm", _) => bad.push("lastfm: true or false".into()),
+            ("connect", Value::Boolean(b)) => s.connect = *b,
+            ("connect", _) => bad.push("connect: true or false".into()),
+            ("device_name", Value::String(n)) if !n.trim().is_empty() => s.device_name = n.trim().into(),
+            ("device_name", _) => bad.push("device_name: a name, in quotes".into()),
             ("themes", Value::Table(themes)) => {
                 for (name, t) in themes {
                     match t {

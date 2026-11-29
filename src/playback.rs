@@ -34,6 +34,7 @@ impl App {
             Ok(s) => {
                 log::info!("reconnected");
                 self.player.set_session(s.clone());
+                self.start_connect(s.clone());
                 self.sess.send_replace(Some(s));
                 self.status.clear();
             }
@@ -47,6 +48,7 @@ impl App {
     pub fn on_connected(&mut self, s: Session) {
         log::info!("audio session connected");
         self.player.set_session(s.clone());
+        self.start_connect(s.clone());
         self.sess.send_replace(Some(s));
         if self.status.starts_with("approve the audio session") {
             self.status.clear();
@@ -144,7 +146,10 @@ impl App {
         self.save_progress();
         // an episode picks up where it was left; one heard to the end starts over
         let at = self.progress.get(&t.uri).copied().filter(|_| t.is_episode()).filter(|&ms| ms != HEARD).unwrap_or(0);
+        // a Connect play or transfer says where, and whether it's paused
+        let (at, play) = self.start_at.take().unwrap_or((at, true));
         self.set_cur(&t, at);
+        self.want_play = play;
         self.load_cur();
         self.queue_changed();
     }

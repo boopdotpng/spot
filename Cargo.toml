@@ -22,6 +22,7 @@ librespot-metadata = { version = "0.8", default-features = false, features = ["r
 librespot-protocol = "0.8"
 protobuf = "3.7"
 rand = "0.9"
+futures-util = { version = "0.3", default-features = false } # connect.rs: reading the dealer's streams
 md-5 = "0.10"
 open = "5"
 libc = "0.2" # onboarding: catching what librespot prints while a spinner runs

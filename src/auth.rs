@@ -34,8 +34,19 @@ pub fn save_refresh(path: &PathBuf, tok: &str) {
     }
 }
 
+/// The same device id every run, so the other Spotify apps see one spot, not a new one each start.
+pub fn session_config() -> SessionConfig {
+    let path = cache_dir().join("device_id");
+    let id = fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| s.len() == 32).unwrap_or_else(|| {
+        let id = format!("{:032x}", rand::random::<u128>());
+        let _ = fs::write(&path, &id);
+        id
+    });
+    SessionConfig { device_id: id, ..Default::default() }
+}
+
 pub async fn connect(cache: &Cache, creds: Option<Credentials>) -> Result<Session, String> {
-    let s = Session::new(SessionConfig::default(), Some(cache.clone()));
+    let s = Session::new(session_config(), Some(cache.clone()));
     login(&s, cache, creds).await?;
     Ok(s)
 }

@@ -216,6 +216,8 @@ pub struct App {
     pub art: art::Art,
     pub act_on_load: Option<u64>, // a search enter was pressed on before its results came: play its top result once they do
     pub shuffle_on_load: Option<u64>, // a view to shuffle and play once it's all loaded
+    pub connect: Option<connect::Connect>, // being a Spotify Connect device, once the session is up
+    pub start_at: Option<(u64, bool)>, // where the next song played starts (ms), and whether playing: a Connect play or transfer
 }
 
 impl App {
@@ -434,6 +436,7 @@ impl App {
                     let _ = self.tx.send(Msg::Replace { view: self.view.id, tracks });
                 }
             }
+            Msg::Remote(r) => self.on_remote(r),
             Msg::Quit => self.quit = true,
         }
     }

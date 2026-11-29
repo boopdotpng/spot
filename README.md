@@ -106,7 +106,10 @@ light or dark following the terminal.
 | `q` | quit |
 | `d`, `ctrl+c` | detach the TUI; music keeps playing (`spot` brings it back) |
 
-Media keys and the macOS Now Playing widget work too.
+Media keys and the macOS Now Playing widget work too. spot is also a Spotify Connect device: your
+phone and the desktop app list it, and from them you can play something on it, move what's playing
+to it, pause, skip, seek, set its volume and queue songs. `connect = false` in `config.toml` turns
+that off; `device_name` renames it.
 
 ## Command line
 

@@ -3339,6 +3339,7 @@ version = "2.2.0"
 dependencies = [
  "block2",
  "dispatch2",
+ "futures-util",
  "image",
  "libc",
  "librespot-core",

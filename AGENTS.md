@@ -61,6 +61,9 @@ Each file starts with a comment saying what it holds.
 - `src/ui.rs`, `src/theme.rs`, `src/art.rs`: drawing the TUI, its colors, and the cover.
 - `src/terminal.rs`: attaching a terminal to the background player, and the client side of it.
 - `src/playback.rs`: the list, the queue, skipping, seeking, volume.
+- `src/connect.rs`: Spotify Connect, as a device the other Spotify apps control. It talks to the
+  dealer itself, not through librespot-connect (whose Spirc would take the player over): commands
+  become `Msg::Remote`, and spot's state is reported back only when it changes.
 - `src/nowplaying.rs`: macOS Now Playing and the media keys, straight to MediaPlayer on objc2.
 - `src/lists.rs`, `src/metadata.rs`, `src/webapi.rs`: fetching from Spotify (its internal metadata
   API for list contents, the Web API for the library and search).

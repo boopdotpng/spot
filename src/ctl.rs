@@ -32,7 +32,9 @@ const SHOWN: usize = 5;
 /// What a background lookup was for, carried back to the main loop with its songs.
 pub enum Then {
     /// `shuffle`: turn shuffle on and start the list at a random song (the launcher's playlists)
-    Play { from: Option<String>, shuffle: bool },
+    /// `at`: where the song starts (ms) and whether it plays, for a Connect play; a `from` that
+    /// isn't in the list then starts it from the top, rather than failing
+    Play { from: Option<String>, shuffle: bool, at: Option<(u64, bool)> },
     /// `queue`: the new queue, None where the next fetched uri's songs go
     Queue(Vec<Option<Track>>),
     /// `add` / `remove`: put the songs in these (`on`), or take them out
@@ -155,7 +157,7 @@ fn plan_queue(uris: &[String], upnext: &[Track], playing: Option<&Track>) -> Vec
 }
 
 /// The uri a list's key stands for: Liked Songs, a playlist id, or an album / artist / show uri.
-fn key_uri(key: &str) -> Option<String> {
+pub(crate) fn key_uri(key: &str) -> Option<String> {
     if key == "liked" {
         Some("spotify:collection".into())
     } else if key.starts_with("spotify:") {
@@ -256,7 +258,7 @@ impl App {
             "play" => {
                 let from = opt(&mut args, "--from")?.map(|f| link_uri(&f));
                 let [uri] = &args[..] else { return Err(usage("play: one uri (--from <song uri> starts a list at that song)")) };
-                self.load(vec![uri.clone()], Then::Play { from, shuffle: false }, reply.clone());
+                self.load(vec![uri.clone()], Then::Play { from, shuffle: false, at: None }, reply.clone());
                 return Ok(None);
             }
             "queue" => return self.queue_cmd(args, reply),
@@ -436,7 +438,7 @@ impl App {
     }
 
     /// The uri `t` names (Liked Songs is `liked`), and its name if it's one of their playlists.
-    fn target(&self, t: &str) -> Result<(String, Option<String>), Fail> {
+    pub(crate) fn target(&self, t: &str) -> Result<(String, Option<String>), Fail> {
         let t = link_uri(t.trim());
         if t == "liked" || (t.starts_with("spotify:") && t.ends_with(":collection")) {
             return Ok(("liked".into(), None));
@@ -454,7 +456,7 @@ impl App {
     /// <uri>` would. Nobody waits on the answer.
     pub fn play_uri(&mut self, uri: String) {
         let (reply, _) = mpsc::channel();
-        self.load(vec![uri], Then::Play { from: None, shuffle: false }, reply);
+        self.load(vec![uri], Then::Play { from: None, shuffle: false, at: None }, reply);
     }
 
     /// Fetch the songs behind each uri in the background; on_loaded acts on them.
@@ -485,8 +487,9 @@ impl App {
     pub fn on_loaded(&mut self, reply: Reply, then: Then, list: List) {
         let List { uri, name, mut parts } = list;
         match then {
-            Then::Play { from, shuffle } => {
+            Then::Play { from, shuffle, at } => {
                 let tracks = parts.pop().unwrap_or_default();
+                self.start_at = at;
                 if (uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:")) && self.queue.is_some() {
                     // a single song plays now, then the queue and the list carry on
                     self.queued = tracks.into_iter().next();
@@ -496,7 +499,11 @@ impl App {
                     let start = match from {
                         Some(f) => match tracks.iter().position(|t| t.uri == f) {
                             Some(i) => Some(i),
-                            None => return drop(reply.send(fail(format!("{f} isn't in {name}")))),
+                            None if at.is_some() => None,
+                            None => {
+                                self.start_at = None;
+                                return drop(reply.send(fail(format!("{f} isn't in {name}"))));
+                            }
                         },
                         None => None,
                     };

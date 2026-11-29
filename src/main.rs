@@ -39,6 +39,7 @@ mod fmt;
 mod auth;
 mod cache;
 mod cli;
+mod connect;
 mod ctl;
 mod keys;
 mod lastfm;
@@ -270,6 +271,7 @@ fn run(mut app: App, rx: mpsc::Receiver<Msg>) {
             app.on_msg(m);
         }
         app.tick();
+        app.report_connect();
     }
     app.shutdown()
 }
@@ -315,7 +317,7 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let refresh = fs::read_to_string(&refresh_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or(NOT_SET_UP)?;
     let tok = Tok { access: String::new(), refresh, exp: Instant::now(), failed_login: None };
     // the audio session connects in the background
-    let session = Session::new(SessionConfig::default(), Some(cache.clone()));
+    let session = Session::new(session_config(), Some(cache.clone()));
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let http = reqwest::Client::new();
@@ -466,6 +468,8 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         art: Default::default(),
         act_on_load: None,
         shuffle_on_load: None,
+        connect: None,
+        start_at: None,
     };
 
     if let Some(last) = read_last() {
@@ -529,6 +533,12 @@ impl App {
         self.detach_terminal();
         self.save_last();
         self.player.stop();
+        // off the other apps' device lists now, not when Spotify notices it's gone
+        if self.connect.take().is_some()
+            && let Some(s) = self.session()
+        {
+            let _ = self.rt.block_on(tokio::time::timeout(Duration::from_secs(1), s.spclient().delete_connect_state_request()));
+        }
         self.end_listen();
         if let Some(fm) = self.lastfm.clone() {
             // give the last scrobble a moment to go out; otherwise it's sent next start

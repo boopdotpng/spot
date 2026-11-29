@@ -130,7 +130,7 @@ impl App {
             "play" => {
                 let [uri] = &rest[..] else { return Err(usage()) };
                 let shuffle = uri.starts_with("spotify:playlist:") || uri == "liked";
-                self.load(vec![uri.clone()], Then::Play { from: None, shuffle }, reply.clone());
+                self.load(vec![uri.clone()], Then::Play { from: None, shuffle, at: None }, reply.clone());
                 Ok(None)
             }
             // ⌘⏎: after what's queued
