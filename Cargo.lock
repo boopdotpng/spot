@@ -3338,6 +3338,7 @@ name = "spot"
 version = "2.3.1"
 dependencies = [
  "block2",
+ "cpal",
  "dispatch2",
  "futures-util",
  "image",
@@ -3357,6 +3358,7 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "reqwest",
+ "rodio",
  "serde_json",
  "terminal-colorsaurus",
  "tokio",

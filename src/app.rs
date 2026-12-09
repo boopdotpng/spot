@@ -198,9 +198,10 @@ pub struct App {
     pub note: Option<(String, Instant)>, // brief popup and when it disappears
     pub retried: bool,
     pub settings: settings::Settings,
-    pub vol: u16,               // user volume; the mixer dips below it during fades
+    pub vol: u16,               // user volume
     pub want_play: bool,        // intent, flips immediately (playing lags until the player confirms)
-    pub fade_gen: Arc<std::sync::atomic::AtomicU64>, // bumps cancel an in-flight fade
+    pub fade_gen: Arc<std::sync::atomic::AtomicU64>, // bumps cancel a pause waiting on its fade
+    pub fader: Arc<crate::sink::Fader>,              // the pause / resume fade, on the audio thread
     pub vol_until: Option<Instant>, // volume meter shows until then, after a change
     pub help: bool,                 // key help at the bottom
     pub liked: Arc<HashSet<String>>, // the songs in Liked Songs (as last fetched), for their hearts (shared with the launcher's lookups)

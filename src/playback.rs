@@ -233,35 +233,29 @@ impl App {
         }
     }
 
-    /// Ramp volume down then pause (250ms), or resume and ramp back up (400ms).
+    /// Fade out then pause, or resume and fade back in (sink.rs, as it's heard).
     pub fn fade(&self, up: bool) {
         use std::sync::atomic::Ordering::SeqCst;
         let id = self.fade_gen.fetch_add(1, SeqCst) + 1;
-        let (fade_gen, mixer, player, vol) = (self.fade_gen.clone(), self.mixer.clone(), self.player.clone(), self.vol);
+        self.fader.fade(up, if up { sink::IN_MS } else { sink::OUT_MS });
         if up {
-            player.play();
+            self.player.play();
+            return;
         }
+        let (fade_gen, player) = (self.fade_gen.clone(), self.player.clone());
         self.rt.spawn(async move {
-            let (from, to, ms) = (mixer.volume() as f64, if up { vol as f64 } else { 0.0 }, if up { 400 } else { 250 });
-            const STEPS: u64 = 25;
-            for i in 1..=STEPS {
-                tokio::time::sleep(Duration::from_millis(ms / STEPS)).await;
-                if fade_gen.load(SeqCst) != id {
-                    return;
-                }
-                // the soft mixer's curve is logarithmic, so a linear ramp here sounds even
-                mixer.set_volume((from + (to - from) * i as f64 / STEPS as f64) as u16);
-            }
-            if !up {
+            // and a little more for the output's own buffer to play the silence through
+            tokio::time::sleep(Duration::from_millis(sink::OUT_MS as u64 + 20)).await;
+            if fade_gen.load(SeqCst) == id {
                 player.pause();
             }
         });
     }
 
-    /// Cancel any fade and put the mixer back at the user's volume (new track starting).
+    /// Cancel any fade, at full volume (new track starting).
     pub fn reset_fade(&mut self) {
         self.fade_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.mixer.set_volume(self.vol);
+        self.fader.reset();
         self.want_play = true;
     }
 
@@ -628,9 +622,7 @@ impl App {
     pub fn set_volume(&mut self, delta: i32) {
         self.vol = (self.vol as i32 + delta).clamp(0, 65535) as u16;
         self.vol_until = Some(Instant::now() + Duration::from_millis(1500));
-        if self.want_play {
-            self.mixer.set_volume(self.vol);
-        }
+        self.mixer.set_volume(self.vol);
         self.cache.save_volume(self.vol);
     }
 

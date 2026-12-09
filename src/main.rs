@@ -52,6 +52,7 @@ mod nowplaying;
 mod playback;
 mod save;
 mod settings;
+mod sink;
 mod terminal;
 mod theme;
 mod ui;
@@ -339,7 +340,8 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let mixer = mixer::find(None).unwrap()(MixerConfig::default()).map_err(|e| e.to_string())?;
     let vol = cache.volume().unwrap_or(u16::MAX);
     mixer.set_volume(vol);
-    let backend = audio_backend::find(None).ok_or("no audio backend")?;
+    let fader = sink::Fader::new();
+    let sink_fader = fader.clone();
     let player = Player::new(
         // 320 is the most librespot can play; no FLAC
         PlayerConfig {
@@ -353,7 +355,13 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         },
         session.clone(),
         mixer.get_soft_volume(),
-        move || backend(None, AudioFormat::default()),
+        move || match sink::open(sink_fader) {
+            Ok(s) => Box::new(s) as Box<dyn audio_backend::Sink>,
+            Err(e) => {
+                log::error!("no audio output: {e}");
+                std::process::exit(1);
+            }
+        },
     );
 
     let (sess, _) = tokio::sync::watch::channel(None);
@@ -453,6 +461,7 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         settings,
         want_play: false,
         fade_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        fader,
         vol_until: None,
         help: false,
         liked: Arc::new(read_tracks(&tracks_path(&list_key("liked"))).into_iter().map(|t| t.uri).collect()),

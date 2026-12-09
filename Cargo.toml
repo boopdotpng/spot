@@ -10,6 +10,8 @@ repository = "https://github.com/boopdotpng/spot"
 # Transport, which leaks on every handshake with an EC certificate (i.scdn.co's, so every cover).
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend", "rustls-tls-native-roots"] }
+rodio = { version = "0.21", default-features = false, features = ["playback"] } # the output, in sink.rs (librespot uses these too)
+cpal = "0.16"
 librespot-oauth = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 ratatui = "0.30"
 unicode-width = "0.2"
