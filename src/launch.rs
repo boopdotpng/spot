@@ -1,5 +1,5 @@
 // What the ⌥Space launcher (mac/Launcher.swift) asks the player, over the same socket as the
-// command line: `spot launcher status | lists | search <words> | songs <uri> | song <uri> | play <uri> | queue <uri> | has <uri>`. Every answer is
+// command line: `spot launcher status | lists | search <words> | songs <uri> | song <uri> | radio <uri> [cover] | play <uri> | queue <uri> | has <uri>`. Every answer is
 // tab-separated rows, for a program rather than a person, so it isn't in `spot help`.
 //
 // A result row: uri, name, subtitle, cover url, ms (0 for what isn't a song), explicit (1 or
@@ -38,6 +38,11 @@ fn mark_liked(rows: Vec<String>, liked: &HashSet<String>) -> Vec<String> {
             format!("{r}{}{on}", "\t".repeat(10usize.saturating_sub(n).max(1)))
         })
         .collect()
+}
+
+/// A song's radio, a playlist: shown with the song's cover.
+fn radio_row(uri: &str, name: &str, cover: &str) -> String {
+    tsv_row(&[uri, name, "Radio", cover, "0", "", "Radio"])
 }
 
 fn link_row(l: &Link, section: &str) -> String {
@@ -83,7 +88,7 @@ fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>) -> Vec<String> {
 
 impl App {
     pub fn launcher_cmd(&mut self, args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
-        let usage = || (2, "launcher: status, lists, search <words>, songs <uri>, song <uri>, play <uri>, queue <uri> or has <uri>".to_string());
+        let usage = || (2, "launcher: status, lists, search <words>, songs <uri>, song <uri>, radio <uri> [cover], play <uri>, queue <uri> or has <uri>".to_string());
         let (sub, rest) = args.split_first().ok_or_else(usage)?;
         match sub.as_str() {
             // playing (1 or empty), name, artists, uri, cover url, position ms, length ms,
@@ -126,10 +131,11 @@ impl App {
                 });
                 Ok(None)
             }
-            // ⏎ on a result: a playlist (or Liked Songs) plays shuffled, anything else as `play` would
+            // ⏎ on a result: Liked Songs or one of their playlists plays shuffled, anything else
+            // (a radio, say) as `play` would
             "play" => {
                 let [uri] = &rest[..] else { return Err(usage()) };
-                let shuffle = uri.starts_with("spotify:playlist:") || uri == "liked";
+                let shuffle = uri == "liked" || self.playlists.iter().any(|p| p.uri() == *uri);
                 self.load(vec![uri.clone()], Then::Play { from: None, shuffle, at: None }, reply.clone());
                 Ok(None)
             }
@@ -176,11 +182,30 @@ impl App {
                 self.song_page(uri, reply);
                 Ok(None)
             }
+            // ⌘R: a song's radio, as the row to open (its songs, with `songs`) or play. `cover`:
+            // the song's, which the row shows
+            "radio" => {
+                let Some(uri) = rest.first().cloned() else { return Err(usage()) };
+                let cover = rest.get(1).cloned().unwrap_or_default();
+                let (sess, reply) = (self.sess.subscribe(), reply.clone());
+                self.rt.spawn(async move {
+                    let station = match ready(sess).await {
+                        Ok(session) => radio_station(&session, &uri).await,
+                        Err(e) => Err(e),
+                    };
+                    let _ = reply.send(match station {
+                        Ok((uri, name, _)) => (0, radio_row(&uri, &name, &cover)),
+                        Err(e) => (1, e),
+                    });
+                });
+                Ok(None)
+            }
             _ => Err(usage()),
         }
     }
 
-    /// → on a song in the launcher: its album, then each of its artists, to go to either.
+    /// → on a song in the launcher: its album, then each of its artists, to go to either, then
+    /// its radio.
     /// Portraits of artists not seen before take one more lookup before answering; their pages
     /// are fetched after, so → on one opens at once.
     fn song_page(&mut self, uri: String, reply: &Reply) {
@@ -202,15 +227,17 @@ impl App {
                 .collect();
             let unseen: Vec<String> = artists.iter().filter(|a| a.2.is_none()).map(|a| a.0.clone()).collect();
             let mut found = HashMap::new();
-            if !unseen.is_empty()
-                && let Ok(session) = ready(sess.clone()).await
-                && let Ok(meta) = batch_meta::<PbArtist>(&session, &unseen, ExtensionKind::ARTIST_V4).await
-            {
-                for (uri, a) in meta {
+            let mut station = None;
+            if let Ok(session) = ready(sess.clone()).await {
+                // the portraits and the radio asked at once
+                let portraits = async { if unseen.is_empty() { Ok(HashMap::new()) } else { batch_meta::<PbArtist>(&session, &unseen, ExtensionKind::ARTIST_V4).await } };
+                let (meta, radio) = tokio::join!(portraits, radio_station(&session, &uri));
+                for (uri, a) in meta.unwrap_or_default() {
                     if let Some(p) = image_url(&a.portrait_group.image).or_else(|| image_url(&a.portrait)) {
                         found.insert(uri, p);
                     }
                 }
+                station = radio.inspect_err(|e| log::warn!("radio of {uri}: {e}")).ok();
             }
             let mut rows = vec![];
             if let Some(album) = id_uri("album", t.album_id) {
@@ -219,6 +246,9 @@ impl App {
             for (uri, name, portrait) in &artists {
                 let portrait = portrait.as_deref().or(found.get(uri).map(String::as_str)).unwrap_or("");
                 rows.push(tsv_row(&[uri, name, "Artist", portrait, "0", "", "Artists"]));
+            }
+            if let Some((uri, name, _)) = station {
+                rows.push(radio_row(&uri, &name, t.cover.as_deref().unwrap_or("")));
             }
             let _ = reply.send((0, rows.join("\n")));
             for artist in unseen {

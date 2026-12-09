@@ -35,6 +35,9 @@ pub enum Then {
     /// `at`: where the song starts (ms) and whether it plays, for a Connect play; a `from` that
     /// isn't in the list then starts it from the top, rather than failing
     Play { from: Option<String>, shuffle: bool, at: Option<(u64, bool)> },
+    /// autoplay's radio, once the list ran out: it plays only if nothing has started since
+    /// (`plays` is the play number then)
+    Radio { plays: u64 },
     /// `queue`: the new queue, None where the next fetched uri's songs go
     Queue(Vec<Option<Track>>),
     /// `add` / `remove`: put the songs in these (`on`), or take them out
@@ -459,6 +462,22 @@ impl App {
         self.load(vec![uri], Then::Play { from: None, shuffle: false, at: None }, reply);
     }
 
+    /// Autoplay: fetch the radio for `seed` (the song that just ended the list) in the
+    /// background; on_loaded plays it if nothing else has started by then.
+    pub fn start_radio(&mut self, seed: String) {
+        let (sess, tx, plays) = (self.sess.subscribe(), self.tx.clone(), self.plays);
+        self.rt.spawn(async move {
+            match radio(sess, &seed).await {
+                Ok((uri, name, tracks)) => {
+                    log::info!("autoplay: {name} ({} songs) after {seed}", tracks.len());
+                    let (reply, _) = mpsc::channel();
+                    let _ = tx.send(Msg::Loaded(reply, Then::Radio { plays }, List { uri, name, parts: vec![tracks] }));
+                }
+                Err(e) => log::warn!("autoplay after {seed}: {e}"),
+            }
+        });
+    }
+
     /// Fetch the songs behind each uri in the background; on_loaded acts on them.
     pub fn load(&mut self, targets: Vec<String>, then: Then, reply: Reply) {
         if targets.is_empty() {
@@ -513,6 +532,14 @@ impl App {
                         self.shuffle = true;
                     }
                     self.play_queue(Queue { key, name, tracks: Arc::new(tracks), order: vec![], pos: 0, sorted: vec![] }, start);
+                }
+            }
+            Then::Radio { plays } => {
+                if self.plays == plays && self.finished && !self.want_play {
+                    let tracks = parts.pop().unwrap_or_default();
+                    let key = uri.strip_prefix("spotify:playlist:").unwrap_or(&uri).into();
+                    self.flash(format!("then: {name}"));
+                    self.play_queue(Queue { key, name, tracks: Arc::new(tracks), order: vec![], pos: 0, sorted: vec![] }, None);
                 }
             }
             Then::Queue(plan) => self.set_queue(plan, parts),

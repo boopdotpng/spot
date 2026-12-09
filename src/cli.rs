@@ -49,7 +49,7 @@ status, search and library print them (open.spotify.com links work too).
   spot next | prev
   spot watch [--before 30]   a line per event as it happens: track (a new song), playing, paused,
                              modes, skip (a media key skipped or seeked), end (nothing left to
-                             play), ending (30s before a song ends, with what's next)
+                             play; with autoplay on, the last song's radio follows), ending (30s before a song ends, with what's next)
 
 Whatever changes playback prints the status after; add and remove say what they did.";
 

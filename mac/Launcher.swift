@@ -2,8 +2,8 @@
 // Spotify through the running spot and plays what you pick. Empty, it lists what was played
 // lately; typed in, the best match among your playlists comes first, then Spotify's top result,
 // songs, an album and an artist. ↑↓ move, tab jumps to the next section, → opens an album or
-// playlist's songs, an artist's popular songs and discography, or a song's album and artists
-// (→ again goes on to one of those), and typing inside one finds among its rows; ← or ⌫ on an empty
+// playlist's songs, an artist's popular songs and discography, or a song's album, artists and
+// radio (→ again goes on to one of those), ⌘R a song's radio (with no results, what's playing), and typing inside one finds among its rows; ← or ⌫ on an empty
 // bar, or esc, goes back to what it was opened from, words and all (⌘⌫ all the way home). ⏎ plays,
 // ⌘⏎ queues, ⌘C copies a link (with no results, to what's playing), ⌃S shuffle, ⌃R repeat, esc
 // closes. For a keyboard without media keys: space on an empty bar plays or pauses, ⌘← ⌘→ go to the previous or next song,
@@ -634,7 +634,29 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// →: the picked album, playlist or artist's page, in place, the bar emptied to find in it.
     func openPicked() -> Bool {
         guard adding == nil, results.indices.contains(picked), results[picked].opens else { return false }
-        let h = results[picked]
+        open(results[picked])
+        return true
+    }
+
+    /// ⌘R: the radio of the picked song (as ⌘L picks it: on the home page, what's playing),
+    /// opened as a page of its songs; ⏎ on one plays the radio from there.
+    func openRadio(row: Bool = false) {
+        guard adding == nil, let t = target(row: row), t.uri.hasPrefix("spotify:track:") else { return }
+        generation += 1
+        let g = generation
+        ask(["launcher", "radio", t.uri, t.cover]) { code, text in
+            guard self.generation == g else { return }
+            if code == 0, let station = rows(text).first {
+                self.open(station)
+            } else {
+                self.say(code == 0 ? "No radio for this song" : firstLine(text), "exclamationmark.triangle.fill", bad: true)
+            }
+        }
+    }
+
+    /// `h`'s page (an album, playlist or artist's songs, or a song's album, artists and radio),
+    /// in place, the bar emptied to find in it.
+    func open(_ h: Hit) {
         generation += 1
         let g = generation
         // from a song's page to its album: that song picked there
@@ -657,7 +679,6 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             }
             self.card.needsDisplay = true
         }
-        return true
     }
 
     /// ←, ⌫ or esc inside: back to what it was opened from, with the words that were in the bar.
@@ -965,6 +986,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         case kVK_LeftArrow where inside != nil && adding == nil && field.stringValue.isEmpty: return goBack()
         case kVK_ANSI_L where cmd: toggleLike()
         case kVK_ANSI_P where cmd: startAdding()
+        case kVK_ANSI_R where cmd: openRadio()
         case kVK_ANSI_S where ctrl: toggleShuffle()
         case kVK_ANSI_R where ctrl: cycleRepeat()
         case kVK_ANSI_C where cmd && (editor?.selectedRange.length ?? 0) == 0: copyLink()
@@ -1254,9 +1276,12 @@ final class Card: NSView {
                 add(h.liked ? "Remove from Liked Songs" : "Add to Liked Songs", h.liked ? "heart.slash" : "heart", "l", .command) { l.toggleLike(row: true) }
             }
             add("Add to Playlist…", "text.badge.plus", "p", .command) { l.startAdding(row: true) }
+            if h.uri.hasPrefix("spotify:track:") {
+                add("Go to Song Radio", "dot.radiowaves.left.and.right", "r", .command) { l.openRadio(row: true) }
+            }
         }
         if h.opens {
-            add(h.uri.hasPrefix("spotify:track:") ? "Album and Artists" : "Open", "chevron.right", String(UnicodeScalar(NSRightArrowFunctionKey)!)) {
+            add(h.uri.hasPrefix("spotify:track:") ? "Album, Artists and Radio" : "Open", "chevron.right", String(UnicodeScalar(NSRightArrowFunctionKey)!)) {
                 _ = l.openPicked()
                 self.trackMouse()
             }

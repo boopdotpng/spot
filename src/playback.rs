@@ -225,7 +225,8 @@ impl App {
                 self.want_play = true;
                 self.fade(true);
             } else {
-                // still connecting: on_connected starts it
+                // still connecting (on_connected starts it), or the list ran out: start it again
+                self.finished = false;
                 self.reset_fade();
                 self.load_cur();
             }
@@ -382,7 +383,8 @@ impl App {
         if key.contains(':') {
             return None; // a search, the queue, the podcast lists
         }
-        let image = self.playlists.iter().find(|p| p.id.as_deref() == Some(key)).and_then(|p| p.image.clone());
+        // one that isn't theirs (a radio) shows its first song's cover
+        let image = self.playlists.iter().find(|p| p.id.as_deref() == Some(key)).and_then(|p| p.image.clone()).or_else(|| first.and_then(|t| t.cover.clone()));
         link(format!("spotify:playlist:{key}"), q.name.clone(), "Playlist".into(), image)
     }
 
@@ -557,6 +559,8 @@ impl App {
     }
 
     pub fn skip(&mut self, d: isize) {
+        // a list running out forward goes on to this song's radio (autoplay)
+        let seed = self.now().filter(|t| d > 0 && !t.is_episode()).map(|t| t.uri.clone());
         if d > 0 && !self.upnext.is_empty() {
             self.queued = Some(self.upnext.remove(0));
             self.queue_changed();
@@ -566,8 +570,7 @@ impl App {
         // off a queued song: on to the list's next, or back to where the list is (prev)
         let d = if self.queued.take().is_some() && d < 0 { 0 } else { d };
         let Some(q) = &mut self.queue else {
-            self.cur = None;
-            return self.stop_finished();
+            return self.run_out(seed);
         };
         let len = q.order.len() as isize;
         let mut n = q.pos as isize + d;
@@ -585,19 +588,27 @@ impl App {
             }
         }
         if n < 0 || n >= len {
-            return self.stop_finished();
+            return self.run_out(seed);
         }
         q.pos = n as usize;
         self.retried = false;
         self.play_current();
     }
 
-    /// Nothing left to play.
-    fn stop_finished(&mut self) {
+    /// Nothing left to play: stop, paused on the last song (play starts it again), and with
+    /// autoplay on, fetch the radio of `seed` to carry on with.
+    fn run_out(&mut self, seed: Option<String>) {
         self.player.stop();
         self.playing = false;
         self.want_play = false;
         self.finished = true;
+        // stopped, librespot has nothing loaded: a resume has to load the song again
+        self.loaded = false;
+        self.pos_ms = 0;
+        self.pos_at = None;
+        if let Some(seed) = seed.filter(|_| self.settings.autoplay) {
+            self.start_radio(seed);
+        }
     }
 
     pub fn position(&self) -> u64 {

@@ -14,6 +14,7 @@ const TEMPLATE: &str = "\
 # cache_gb = 1.5        # all spot keeps on disk: songs, covers, lists; 0 keeps no songs
 # normalize = true      # play every song at about the same loudness
 # lastfm = true         # scrobble to Last.fm, once `spot setup` has connected it; false never calls it
+# autoplay = true       # when a list runs out, carry on with the last song's radio
 # connect = true        # show up in your other Spotify apps' device lists (Spotify Connect)
 # device_name = \"spot\" # what they call it
 
@@ -28,6 +29,7 @@ pub struct Settings {
     pub cache_gb: f64, // the whole cache on disk, songs filling what the rest leaves; 0 = no songs
     pub normalize: bool, // Spotify's loudness data evens out songs
     pub lastfm: bool, // false: Last.fm is never called, even with keys saved
+    pub autoplay: bool, // a list that runs out carries on with its last song's radio
     pub connect: bool, // a Spotify Connect device the other apps can play on and control
     pub device_name: String, // what they call it
     pub themes: Vec<Family>, // added to the built-in ones, or replacing them by name
@@ -35,7 +37,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, connect: true, device_name: "spot".into(), themes: vec![] }
+        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, autoplay: true, connect: true, device_name: "spot".into(), themes: vec![] }
     }
 }
 
@@ -106,6 +108,8 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             ("normalize", _) => bad.push("normalize: true or false".into()),
             ("lastfm", Value::Boolean(b)) => s.lastfm = *b,
             ("lastfm", _) => bad.push("lastfm: true or false".into()),
+            ("autoplay", Value::Boolean(b)) => s.autoplay = *b,
+            ("autoplay", _) => bad.push("autoplay: true or false".into()),
             ("connect", Value::Boolean(b)) => s.connect = *b,
             ("connect", _) => bad.push("connect: true or false".into()),
             ("device_name", Value::String(n)) if !n.trim().is_empty() => s.device_name = n.trim().into(),

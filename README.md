@@ -44,7 +44,8 @@ The launcher is a Spotlight-style bar on Liquid Glass: ⌥Space from any app, ty
 queues, → opens an album, playlist or artist, and typing inside one finds among its songs (← or esc
 goes back to the search you came from), ⌘L likes the highlighted song (or the playing one)
 or unlikes it, ⌘P turns the bar to your playlists to add it to (✓ where it already is; ⏎ adds,
-or takes it out of a ✓ one, and esc goes back), ⌘C copies a link, esc closes). Liked songs
+or takes it out of a ✓ one, and esc goes back), ⌘R opens the highlighted song's radio (or the
+playing one's; ⏎ on a song in it plays the radio from there), ⌘C copies a link, esc closes). Liked songs
 carry a small heart, and the bar at the bottom has one for the playing song. With the mouse, a
 song plays on a click (⌘-click queues), an album, playlist or artist opens, a row's cover plays it
 whole, and a right click has the rest; two fingers to the right or the mouse's back button go
@@ -153,11 +154,13 @@ starts it without a TUI. `spot clean` clears the caches (songs, lists and covers
 stopped; the login, settings, the resume point and unsent scrobbles stay.
 
 The queue is spot's own, like Spotify's: songs in it play in order before the list you're
-playing carries on, and it's kept across restarts.
+playing carries on, and it's kept across restarts. When the list and the queue run out, spot
+carries on with the last song's radio, as the Spotify apps do (`autoplay = false` in
+config.toml stops there instead).
 
 `spot watch` prints a line per event: `track` (a new song), `playing`, `paused`, `modes`
 (shuffle or repeat changed), `skip` (a media key skipped or seeked), `end` (nothing left to
-play) and `ending`, sent 30 seconds (`--before`) before a song ends with what's next, so
+play; with `autoplay` on, the last song's radio carries on right after) and `ending`, sent 30 seconds (`--before`) before a song ends with what's next, so
 there's time to change the queue. It works as a monitor target for agents.
 
 ### Claude Code

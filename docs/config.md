@@ -19,6 +19,7 @@ keeps its default.
 | `cache_gb` | `1.5` | `0` or above; decimals work | How much spot keeps on disk in `~/.cache/spot`, all told. Covers get a tenth of it, least recently shown dropped first; played songs fill what the rest leaves, least recently played dropped first. `0` keeps no songs. `audio_cache_gb`, its old name, still works. `SPOT_CACHE_GB` overrides it. |
 | `normalize` | `true` | `true`, `false` | Play every song at about the same loudness, using Spotify's loudness data. |
 | `lastfm` | `true` | `true`, `false` | Scrobble to Last.fm, once `spot setup` has connected it. `false` never calls Last.fm, keys saved or not (from December 1, 2026, Last.fm's API keys need Last.fm Pro). |
+| `autoplay` | `true` | `true`, `false` | When the list (and the queue) runs out, carry on with Spotify's radio for the last song, as the Spotify apps do. `false` stops there; play starts the last song again. |
 | `connect` | `true` | `true`, `false` | Show up as a device in your other Spotify apps (your phone, the desktop app), under Spotify Connect. From one of them you can play something on spot, move what's playing to it, pause, skip, seek, set its volume and queue songs; spot's own list and queue stay its own. Starting something in spot makes it the device playing, as in any Spotify app. |
 | `device_name` | `"spot"` | a name, in quotes | What those apps call it. |
 
@@ -28,6 +29,7 @@ quality = 320
 cache_gb = 1.5
 normalize = true
 lastfm = false
+autoplay = true
 connect = true
 device_name = "spot"
 ```

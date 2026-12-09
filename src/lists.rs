@@ -581,6 +581,33 @@ mod tests {
     }
 }
 
+/// Spotify's radio for a song (`seed`): its playlist's uri and name ("… Radio"), and the
+/// playlist itself.
+pub async fn radio_station(session: &Session, seed: &str) -> Result<(String, String, librespot_metadata::Playlist), String> {
+    use librespot_metadata::Metadata;
+    let seed_uri = SpotifyUri::from_uri(seed).map_err(|e| e.to_string())?;
+    let raw = session.spclient().get_radio_for_track(&seed_uri).await.map_err(|e| format!("radio: {e}"))?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("radio: {e}"))?;
+    let uri = v["mediaItems"][0]["uri"].as_str().filter(|u| u.starts_with("spotify:playlist:")).ok_or("Spotify has no radio for this song")?;
+    let p = librespot_metadata::Playlist::get(session, &SpotifyUri::from_uri(uri).map_err(|e| e.to_string())?).await.map_err(|e| format!("radio: {e}"))?;
+    Ok((uri.to_string(), p.name().to_string(), p))
+}
+
+/// What autoplay carries on with when a list runs out: the radio of the song that ended it,
+/// its uri, name and songs, that song itself left out (it has just played).
+pub async fn radio(sess: Sess, seed: &str) -> Result<(String, String, Vec<Track>), String> {
+    let session = ready(sess).await?;
+    let (uri, name, p) = radio_station(&session, seed).await?;
+    let uris: Vec<String> =
+        p.contents.items.iter().filter(|it| matches!(it.id, SpotifyUri::Track { .. })).filter_map(|it| it.id.to_uri().ok()).filter(|u| u != seed).collect();
+    let found = batch_meta::<PbTrack>(&session, &uris, ExtensionKind::TRACK_V4).await?;
+    let tracks: Vec<Track> = tracks_in_order(&uris, &found).collect();
+    if tracks.is_empty() {
+        return Err("radio: no songs".into());
+    }
+    Ok((uri, name, tracks))
+}
+
 /// A view id no view has, for lists fetched in the background with nothing open to show them.
 pub const NO_VIEW: u64 = u64::MAX;
 
