@@ -13,9 +13,10 @@ pub fn fit(s: &str, max: usize) -> String {
         return String::new();
     }
     // by grapheme, so an emoji and its variation selector (🗑️ is two chars) are kept or cut together
-    let mut out = String::new();
+    let (mut out, mut w) = (String::new(), 0);
     for g in unicode_segmentation::UnicodeSegmentation::graphemes(s, true) {
-        if (out.clone() + g).width() > max - 1 {
+        w += g.width();
+        if w > max - 1 {
             break;
         }
         out.push_str(g);
@@ -27,6 +28,16 @@ pub fn fit(s: &str, max: usize) -> String {
 /// so every terminal draws it one cell wide, which 🄴 isn't.
 pub fn explicit_chip(color: Color) -> Span<'static> {
     Span::styled("E", Style::new().fg(color).add_modifier(ratatui::style::Modifier::REVERSED))
+}
+
+/// How often the spinner turns, and so how often the screen redraws while something loads.
+pub const SPIN: Duration = Duration::from_millis(100);
+
+/// A braille spinner's frame, for what's loading (the TUI redraws every SPIN while it does).
+pub fn spinner() -> char {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    FRAMES[(START.get_or_init(Instant::now).elapsed().as_millis() / SPIN.as_millis()) as usize % FRAMES.len()]
 }
 
 /// `w` cells of a thick filled rule followed by a thin empty one, optionally with a knob.
@@ -60,16 +71,18 @@ pub fn help_lines(width: usize, th: &Theme) -> Vec<Line<'static>> {
         ("L", "like / unlike song"),
         ("t", "add song to playlists…"),
         ("a  A", "album / artist"),
-        ("v", "artist: overview/songs/albums"),
+        ("R", "song radio"),
+        ("y", "copy song link"),
+        ("v", "view: sort / artist page"),
         ("f", "releases: all/albums/singles"),
-        ("S", "playlist: sort by date added"),
         ("m", "playlists / podcasts"),
         ("*", "pin playlist to the top"),
-        ("esc  [", "back"),
-        ("]", "forward"),
-        ("tab", "switch pane / next section"),
-        ("ctrl+t", "theme"),
+        ("esc  [  ]", "back / forward"),
+        ("tab  h  l", "switch pane / section"),
+        ("j  k", "move (ctrl+n/p too)"),
+        ("ctrl+d/u", "page down / up"),
         ("g  M  G", "top / middle / bottom"),
+        ("ctrl+t", "theme"),
         ("q", "quit"),
         ("d  ctrl+c", "detach (keep playing)"),
     ];
@@ -200,7 +213,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let shown = app.shown();
     let total = shown.len();
     let meta = if app.view.loading {
-        "loading…".into()
+        format!("{} loading", spinner())
     } else if app.view.key.is_empty() || overview {
         String::new()
     } else if tracks {
@@ -496,7 +509,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         let mut right = vec![];
         if app.sess.borrow().is_none() {
-            right.push(Span::styled("connecting…   ", dim));
+            right.push(Span::styled(format!("{} connecting   ", spinner()), dim));
         }
         right.push(Span::styled("? keys   ", dim));
         let pct = app.vol_pct();
@@ -912,7 +925,7 @@ fn draw_overview(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect, focu
         }
     }
     if lines.is_empty() {
-        lines.push(if app.view.loading { Line::from(Span::styled(" loading…", dim)) } else { empty_line(app, th) });
+        lines.push(if app.view.loading { Line::from(Span::styled(format!(" {} loading", spinner()), dim)) } else { empty_line(app, th) });
     }
     // keep the cursor's line in view, with its section's title when that fits
     let height = area.height as usize;

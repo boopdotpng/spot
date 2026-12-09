@@ -7,9 +7,7 @@
 // the song's in Liked Songs), and on `lists`, for their playlists, editable (1: songs can be
 // added to it).
 
-use crate::{ctl::{Reply, Then}, *};
-
-type Fail = (i32, String);
+use crate::{ctl::{Fail, Reply, Then}, *};
 
 /// Songs heard from one album that show as the album among the recently played.
 const ALBUM_AFTER: usize = 3;
@@ -95,14 +93,9 @@ impl App {
             // shuffle (1 or empty), repeat (off, all, one), liked (1 or empty); nothing playing is no line
             "status" => {
                 let on = |b: bool| if b { "1" } else { "" };
-                let repeat = match self.repeat {
-                    Repeat::Off => "off",
-                    Repeat::All => "all",
-                    Repeat::One => "one",
-                };
                 let row = |t: &Track| {
                     let pos = self.position().min(t.ms).to_string();
-                    tsv_row(&[on(self.want_play), &t.name, &t.artists, &t.uri, t.cover.as_deref().unwrap_or(""), &pos, &t.ms.to_string(), on(self.shuffle), repeat, on(self.liked.contains(&t.uri))])
+                    tsv_row(&[on(self.want_play), &t.name, &t.artists, &t.uri, t.cover.as_deref().unwrap_or(""), &pos, &t.ms.to_string(), on(self.shuffle), self.repeat.name(), on(self.liked.contains(&t.uri))])
                 };
                 Ok(Some(self.now().map(row).unwrap_or_default()))
             }

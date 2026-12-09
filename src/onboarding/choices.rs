@@ -1,13 +1,13 @@
 // Onboarding's last step: a few settings, each defaulting to what's set now. Only a change is
 // written to config.toml, so settings left alone keep following spot's defaults.
 
-use super::{Cx, term::*};
+use super::{set_if_changed, term::*};
 use crate::*;
 
 const SKILL: &str = include_str!("../../docs/skills/spot/SKILL.md");
 
 /// What was picked, for the summary.
-pub fn step(cx: &Cx) -> Step<String> {
+pub fn step() -> Step<String> {
     heading(4, super::STEPS, "Settings");
     say(&dim("↵ keeps the default"));
     gap();
@@ -20,39 +20,32 @@ pub fn step(cx: &Cx) -> Step<String> {
         qualities.iter().position(|&q| q == now.quality).unwrap_or(0),
     )?;
     let quality = qualities[q];
-    if quality != now.quality {
-        settings::set("quality", &quality.to_string())?;
-    }
+    set_if_changed("quality", quality, now.quality)?;
     gap();
 
     let normalize = yes("Even out loudness?", now.normalize)?;
-    if normalize != now.normalize {
-        settings::set("normalize", &normalize.to_string())?;
-    }
+    set_if_changed("normalize", normalize, now.normalize)?;
     gap();
 
     let gb = ask_until("Cache size, GB", Some(&gb_text(now.cache_gb)), None, |a| match a.trim_end_matches(['g', 'G', 'b', 'B', ' ']).parse::<f64>() {
         Ok(x) if x >= 0.0 && x.is_finite() => Ok(x),
         _ => Err("a number, like 1.5".into()),
     })?;
+    // compared as numbers: the text is rounded
     if gb != now.cache_gb {
         settings::set("cache_gb", &gb_text(gb))?;
     }
     gap();
 
     let connect = yes("Show spot in your other Spotify apps (Spotify Connect)?", now.connect)?;
-    if connect != now.connect {
-        settings::set("connect", &connect.to_string())?;
-    }
+    set_if_changed("connect", connect, now.connect)?;
     let mut name = now.device_name.clone();
     if connect {
         name = ask_until("Device name", Some(&now.device_name), None, |a| match a.trim() {
             "" => Err("a name, like spot".into()),
             n => Ok(n.to_string()),
         })?;
-        if name != now.device_name {
-            settings::set("device_name", &toml_string(&name))?;
-        }
+        set_if_changed("device_name", toml_string(&name), toml_string(&now.device_name))?;
     }
     gap();
 
@@ -65,10 +58,8 @@ pub fn step(cx: &Cx) -> Step<String> {
         picked.push(format!("Connect as “{name}”"));
     }
 
-    if let Some(on) = launcher()? {
-        if on {
-            picked.push("⌥Space launcher".into());
-        }
+    if launcher()? == Some(true) {
+        picked.push("⌥Space launcher".into());
     }
 
     let claude = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude");
@@ -80,7 +71,6 @@ pub fn step(cx: &Cx) -> Step<String> {
             picked.push("Claude skill".into());
         }
     }
-    let _ = cx;
     Ok(picked.join(" · "))
 }
 
@@ -93,8 +83,8 @@ fn launcher() -> Step<Option<bool>> {
     let Some(app) = [home, PathBuf::from("/Applications/Spot Launcher.app")].into_iter().find(|a| a.exists()) else {
         return Ok(None);
     };
-    let running = || Command::new("pgrep").args(["-x", "SpotLauncher"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
-    let on = running();
+    let up = || Command::new("pgrep").args(["-x", "SpotLauncher"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+    let on = up();
     gap();
     let want = yes(&format!("{} launcher?", accent("⌥Space")), on)?;
     if want && !on {
@@ -102,10 +92,7 @@ fn launcher() -> Step<Option<bool>> {
     } else if !want && on {
         // the app has to take itself out of the login items: --disable does that, and quits
         let _ = Command::new("pkill").args(["-x", "SpotLauncher"]).status();
-        for _ in 0..20 {
-            if !running() { break }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        cli::wait_for(2, || !up());
         let _ = Command::new("open").arg("-g").arg(&app).args(["--args", "--disable"]).status();
     }
     Ok(Some(want))

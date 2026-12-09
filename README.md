@@ -45,7 +45,8 @@ queues, → opens an album, playlist or artist, and typing inside one finds amon
 goes back to the search you came from), ⌘L likes the highlighted song (or the playing one)
 or unlikes it, ⌘P turns the bar to your playlists to add it to (✓ where it already is; ⏎ adds,
 or takes it out of a ✓ one, and esc goes back), ⌘R opens the highlighted song's radio (or the
-playing one's; ⏎ on a song in it plays the radio from there), ⌘C copies a link, esc closes). Liked songs
+playing one's; ⏎ on a song in it plays the radio from there), ⌘C copies a link, ⌥⌘S and ⌥⌘R
+turn shuffle and repeat, ⌘↑ ⌘↓ jump to the first or last row, esc, ⌘W or ⌘Q closes). Liked songs
 carry a small heart, and the bar at the bottom has one for the playing song. With the mouse, a
 song plays on a click (⌘-click queues), an album, playlist or artist opens, a row's cover plays it
 whole, and a right click has the rest; two fingers to the right or the mouse's back button go
@@ -110,16 +111,17 @@ light or dark following the terminal.
 | `L` | like the highlighted song (or the playing one, from the sidebar), or unlike it if it's liked |
 | `t` | add the highlighted song (or the playing one) to Liked Songs and your playlists: a picker of every list you can add to, ✓ where it already is. Type to filter, `tab` marks several, `enter` adds to the marked ones (or the one under the cursor; on a ✓ row it takes the song out), `esc` closes |
 | `Q` | up next: the queue, then the rest of the list. `enter` plays a song from it now, `x` removes a queued one |
-| `S` | playlists: sort by date added (newest first, oldest first, as listed); remembered |
 | `m` | switch the sidebar between playlists and podcasts |
 | `*` | pin the highlighted playlist to the top of the sidebar, or unpin it |
 | `a` / `A` | go to the album / artist of the highlighted song (or the playing one, from the sidebar) |
-| `v` | on an artist page: overview → all songs → discography |
+| `R` | open the highlighted song's radio (or the playing one's) |
+| `y` | copy the highlighted song's link (or the playing one's) |
+| `v` | how the open list is shown: on one of your playlists, its order (newest added first → oldest first → as listed; remembered); on an artist page, overview → all songs → discography |
 | `f` | on an artist's overview or discography: all → albums (incl. EPs) → singles (remembered) |
 | `esc`, `backspace`, `[` | back to the previous list |
 | `]` | forward again |
 | `tab`, `h`/`l`, `←`/`→` | switch pane (on cards, `h`/`l` move card to card; left off a line's first card goes to the sidebar; on a search's results or an artist's page, `tab` and `shift+tab` jump from section to section) |
-| `j`/`k`, `↑`/`↓`, `ctrl+d`/`ctrl+u` | move |
+| `j`/`k`, `↑`/`↓`, `ctrl+n`/`ctrl+p`, `ctrl+d`/`ctrl+u`, `pgup`/`pgdn` | move (`ctrl+n`/`ctrl+p` and the arrows also work in the search, find and playlist prompts) |
 | `g` / `M` / `G` (also `home` / `end`) | jump to top / middle / bottom of the list |
 | `ctrl+t` | next theme (desert, lagoon, moss, iris, blossom, mint, sorbet, and yours); remembered |
 | `?` | key help (any key closes it) |

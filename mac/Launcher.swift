@@ -1,17 +1,22 @@
 // Spot Launcher: ⌥Space from any app opens a Spotlight-style bar on Liquid Glass that searches
 // Spotify through the running spot and plays what you pick. Empty, it lists what was played
 // lately; typed in, the best match among your playlists comes first, then Spotify's top result,
-// songs, an album and an artist. ↑↓ move, tab jumps to the next section, → opens an album or
-// playlist's songs, an artist's popular songs and discography, or a song's album, artists and
-// radio (→ again goes on to one of those), ⌘R a song's radio (with no results, what's playing), and typing inside one finds among its rows; ← or ⌫ on an empty
-// bar, or esc, goes back to what it was opened from, words and all (⌘⌫ all the way home). ⏎ plays,
-// ⌘⏎ queues, ⌘C copies a link (with no results, to what's playing), ⌃S shuffle, ⌃R repeat, esc
-// closes. For a keyboard without media keys: space on an empty bar plays or pauses, ⌘← ⌘→ go to the previous or next song,
-// ⌥⌘← ⌥⌘→ seek back or ahead 10 seconds (the foot has buttons for the first two too).
+// songs, an album and an artist. ↑↓ move (⌘↑ ⌘↓ to the first or last row, page up and down a
+// screenful), tab jumps to the next section, → opens an album or playlist's songs, an artist's
+// popular songs and discography, or a song's album, artists and radio (→ again goes on to one of
+// those), ⌘R a song's radio (with no results, what's playing), and typing inside one finds among
+// its rows; ← or ⌫ on an empty bar, or esc, goes back to what it was opened from, words and all
+// (⌘⌫ all the way home). ⏎ plays, ⌘⏎ queues, ⌘C copies a link (with no results, to what's
+// playing), ⌥⌘S shuffle, ⌥⌘R repeat, esc (or ⌘W, ⌘Q) closes. Letters go by what they type, so
+// they hold on Dvorak or AZERTY. For a keyboard without media keys: space on an empty bar plays
+// or pauses, ⌘← ⌘→ go to the previous or next song, ⌥⌘← ⌥⌘→ seek back or ahead 10 seconds (the
+// foot has buttons for the first two too).
 //
 // Plain AppKit, no SwiftUI: one text field and one view that draws the rest, in the system's
-// label colors with vibrancy, the way Apple's own apps sit on glass (covers in a view above it). It asks the player
-// over its socket (~/.cache/spot/sock) with `launcher …` requests (src/launch.rs).
+// label colors with vibrancy, the way Apple's own apps sit on glass (covers in a view above it).
+// What moves (opening, the progress bar, crossfades) is Core Animation's, never the card redrawn
+// over and over. It asks the player over its socket (~/.cache/spot/sock) with `launcher …`
+// requests (src/launch.rs).
 
 import AppKit
 import Carbon.HIToolbox
@@ -63,8 +68,13 @@ func spot(_ args: [String]) -> (Int, String) {
 func ask(_ args: [String], _ done: @escaping @MainActor (Int, String) -> Void = { _, _ in }) {
     DispatchQueue.global(qos: .userInitiated).async {
         let r = spot(args)
-        DispatchQueue.main.async { MainActor.assumeIsolated { done(r.0, r.1) } }
+        onMain { done(r.0, r.1) }
     }
+}
+
+/// Run on the main thread, from any other (a socket's, URLSession's).
+func onMain(_ f: @escaping @MainActor () -> Void) {
+    DispatchQueue.main.async { MainActor.assumeIsolated(f) }
 }
 
 /// Follow `spot watch` for good, calling `changed` per line (a new song, paused, modes…) and
@@ -131,7 +141,9 @@ struct Hit {
     var list: Bool { uri == "liked" || uri.hasPrefix("spotify:album:") || uri.hasPrefix("spotify:playlist:") }
     var round: Bool { uri.hasPrefix("spotify:artist:") }
     /// A song or an episode: it can be liked (a song) or added to a playlist.
-    var song: Bool { uri.hasPrefix("spotify:track:") || uri.hasPrefix("spotify:episode:") }
+    var song: Bool { isTrack || uri.hasPrefix("spotify:episode:") }
+    /// A song, not an episode: it has a radio and can be liked.
+    var isTrack: Bool { uri.hasPrefix("spotify:track:") }
 }
 
 func rows(_ text: String) -> [Hit] { text.split(separator: "\n").compactMap(Hit.init) }
@@ -177,38 +189,40 @@ func shareLink(_ uri: String) -> String? {
     return "https://open.spotify.com/" + uri.dropFirst("spotify:".count).replacingOccurrences(of: ":", with: "/")
 }
 
-/// Spotify's 64 px copy of a cover (its urls name the size).
-func small(_ url: String) -> String {
-    url.replacingOccurrences(of: "ab67616d0000b273", with: "ab67616d00004851")
-        .replacingOccurrences(of: "ab67616d00001e02", with: "ab67616d00004851")
-        .replacingOccurrences(of: "ab6761610000e5eb", with: "ab6761610000f178")
-        .replacingOccurrences(of: "ab67616100005174", with: "ab6761610000f178")
+/// Spotify's 64 px copy of a cover, or (`big`) its 300 px one: its urls name the size, an
+/// album's in one set of names and an artist's in another.
+func sized(_ url: String, big: Bool) -> String {
+    let (album, artist) = big ? ("ab67616d00001e02", "ab67616100005174") : ("ab67616d00004851", "ab6761610000f178")
+    var u = url
+    for s in ["ab67616d0000b273", "ab67616d00001e02", "ab67616d00004851"] { u = u.replacingOccurrences(of: s, with: album) }
+    for s in ["ab6761610000e5eb", "ab67616100005174", "ab6761610000f178"] { u = u.replacingOccurrences(of: s, with: artist) }
+    return u
 }
 
-/// Spotify's 300 px copy of a cover.
-func medium(_ url: String) -> String {
-    url.replacingOccurrences(of: "ab67616d0000b273", with: "ab67616d00001e02")
-        .replacingOccurrences(of: "ab67616d00004851", with: "ab67616d00001e02")
-        .replacingOccurrences(of: "ab6761610000e5eb", with: "ab67616100005174")
-        .replacingOccurrences(of: "ab6761610000f178", with: "ab67616100005174")
-}
-
-/// ⌘P's mode: the song, which of your lists have it (nil until the player says), and what was
-/// on screen before, to go back to with esc.
-struct Adding {
-    let song: Hit
-    var has: Set<String>?
+/// What was on screen before → or ⌘P, to go back to: the rows, the one picked, where it was
+/// scrolled, the words in the bar, and (from inside another list) that list's rows before the
+/// words found among them.
+struct Snapshot {
     var back: [Hit]
-    let pages: [Page]
     let picked, scroll: Int
     let query: String
     let listed: [Hit]
 }
 
-/// What → opened (an album, playlist or artist), and what it was opened from: the rows, the one
-/// picked, where it was scrolled, the words in the bar, and (from inside another list) that
-/// list's rows before the words found among them.
-typealias Page = (parent: Hit, back: [Hit], picked: Int, scroll: Int, query: String, listed: [Hit])
+/// ⌘P's mode: the song, which of your lists have it (nil until the player says), and what was
+/// on screen before (pages and all), to go back to with esc.
+struct Adding {
+    let song: Hit
+    var has: Set<String>?
+    var was: Snapshot
+    let pages: [Page]
+}
+
+/// What → opened (an album, playlist or artist), and what it was opened from.
+struct Page {
+    let parent: Hit
+    let was: Snapshot
+}
 
 /// An action's outcome, said briefly: its words, an SF Symbol, and whether it went wrong.
 struct Toast {
@@ -257,7 +271,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var card: Card!
     var field: Field!
     var hotKey: EventHotKeyRef?
-    var tick: Timer?
+    /// Bumped by each show and hide: a fade out's end that a show overtook leaves it open.
+    var fades = 0
+    var hiding = false
 
     // what's listed
     var results: [Hit] = []
@@ -289,6 +305,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     var loading = Set<String>()
 
     var query: String { field.stringValue.trimmingCharacters(in: .whitespaces) }
+    /// The home page: nothing typed, no page open, what was played lately showing.
+    var onHome: Bool { query.isEmpty && inside == nil }
+    var snapshot: Snapshot { Snapshot(back: results, picked: picked, scroll: scroll, query: field.stringValue, listed: listed) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // `spot setup` turning the launcher off: no longer a login item, and gone. Opening the
@@ -311,6 +330,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         panel.animationBehavior = .none
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: width + 2 * margin, height: height))
+        root.wantsLayer = true  // its layer scales a little as the bar opens and closes
         let frame = root.bounds.insetBy(dx: margin, dy: margin)
         // the shadow, under the glass (the glass view clips what it holds)
         let shadow = NSView(frame: frame)
@@ -367,6 +387,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, self.panel.isKeyWindow else { return e }
+            if self.hiding { return nil }  // fading out: it's closed already
             return self.key(e) ? nil : e
         }
         registerHotKey()
@@ -375,11 +396,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged), name: NSColor.systemColorsDidChangeNotification, object: nil)  // the accent color
         Thread.detachNewThread {
             watchPlayer {
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let me = NSApp.delegate as? Launcher, me.panel.isVisible else { return }
-                        me.fetchNow()
-                    }
+                onMain {
+                    guard let me = NSApp.delegate as? Launcher, me.panel.isVisible else { return }
+                    me.fetchNow()
                 }
             }
         }
@@ -423,7 +442,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
             let me = Unmanaged<Launcher>.fromOpaque(ctx!).takeUnretainedValue()
-            MainActor.assumeIsolated { me.panel.isVisible ? me.hide() : me.show() }
+            MainActor.assumeIsolated { me.panel.isVisible && !me.hiding ? me.hide() : me.show() }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
         // `defaults write com.github.boopdotpng.spot.launcher hotkey cmd+shift+space` to change it
@@ -437,9 +456,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     // MARK: open and close
 
     func show() {
+        fades += 1
+        hiding = false
         reset()
-        let (midX, bottom) = home()
-        panel.setFrameOrigin(NSPoint(x: midX - panel.frame.width / 2, y: bottom - margin))
+        if !panel.isVisible {
+            let (midX, bottom) = home()
+            panel.setFrameOrigin(NSPoint(x: midX - panel.frame.width / 2, y: bottom - margin))
+            panel.alphaValue = 0
+        }
         // keys without activating, like Spotlight: the app underneath stays frontmost
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
@@ -451,24 +475,58 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 self.card.needsDisplay = true
                 DispatchQueue.global().async {
                     startSpot()
-                    DispatchQueue.main.async { MainActor.assumeIsolated { self.note = nil; self.fetchLists(); self.fetchNow() } }
+                    onMain { self.note = nil; self.fetchLists(); self.fetchNow() }
                 }
                 return
             }
             self.gotLists(code, text)
         }
-        // the progress bar is a view of its own, moved once a second: redrawing the card that
-        // often kept ~100 MB of the window server's buffers in use
-        tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            MainActor.assumeIsolated { (NSApp.delegate as? Launcher)?.card.updateProgress() }
+        // in: a quick fade, and the card springs up from a touch smaller (the window's alpha and
+        // a layer animation, so nothing is redrawn for it)
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = 0.12
+            panel.animator().alphaValue = 1
         }
+        let pop = CASpringAnimation(keyPath: "transform")
+        (pop.mass, pop.stiffness, pop.damping) = (1, 420, 26)
+        pop.fromValue = NSValue(caTransform3D: shrunk())
+        pop.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        pop.duration = pop.settlingDuration
+        panel.contentView?.layer?.add(pop, forKey: "scale")
     }
 
+    /// Fades out (shrinking a touch, the open's spring backwards), then is gone.
     func hide() {
-        guard panel.isVisible else { return }
-        tick?.invalidate()
-        panel.orderOut(nil)
-        reset()
+        guard panel.isVisible, !hiding else { return }
+        fades += 1
+        let g = fades
+        hiding = true
+        let out = CABasicAnimation(keyPath: "transform")
+        out.toValue = NSValue(caTransform3D: shrunk())
+        out.duration = 0.1
+        out.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        (out.fillMode, out.isRemovedOnCompletion) = (.forwards, false)
+        panel.contentView?.layer?.add(out, forKey: "scale")
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.1
+            panel.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                guard let me = NSApp.delegate as? Launcher, me.fades == g else { return }
+                me.hiding = false
+                me.panel.orderOut(nil)
+                me.panel.contentView?.layer?.removeAnimation(forKey: "scale")
+                me.card.stopProgress()
+                me.reset()
+            }
+        })
+    }
+
+    /// The card at 97%, about its middle (a view's layer scales about its corner).
+    func shrunk() -> CATransform3D {
+        guard let l = panel.contentView?.layer else { return CATransform3DIdentity }
+        let (x, y) = (l.bounds.width * (0.5 - l.anchorPoint.x), l.bounds.height * (0.5 - l.anchorPoint.y))
+        return CATransform3DTranslate(CATransform3DScale(CATransform3DMakeTranslation(x, y, 0), 0.97, 0.97, 1), -x, -y, 0)
     }
 
     func reset() {
@@ -532,7 +590,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         recent = Array(all.filter { $0.section == "Recent" }.prefix(recentRows))
         let more = playlists.filter { p in !recent.contains { $0.uri == p.uri } }
         recent += more.prefix(max(0, fillTo - recent.count))
-        if query.isEmpty && inside == nil {
+        if onHome {
             results = recent
             picked = min(picked, max(results.count - 1, 0))
             card.needsDisplay = true
@@ -641,15 +699,18 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// ⌘R: the radio of the picked song (as ⌘L picks it: on the home page, what's playing),
     /// opened as a page of its songs; ⏎ on one plays the radio from there.
     func openRadio(row: Bool = false) {
-        guard adding == nil, let t = target(row: row), t.uri.hasPrefix("spotify:track:") else { return }
+        guard adding == nil, let t = target(row: row) else { return }
+        guard t.uri.hasPrefix("spotify:track:") else { return say("Episodes have no radio", "antenna.radiowaves.left.and.right.slash", bad: true) }
         generation += 1
         let g = generation
         ask(["launcher", "radio", t.uri, t.cover]) { code, text in
             guard self.generation == g else { return }
             if code == 0, let station = rows(text).first {
                 self.open(station)
+            } else if code == 0 {
+                self.say("No radio for this song", "exclamationmark.triangle.fill", bad: true)
             } else {
-                self.say(code == 0 ? "No radio for this song" : firstLine(text), "exclamationmark.triangle.fill", bad: true)
+                self.fail(text)
             }
         }
     }
@@ -660,14 +721,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         generation += 1
         let g = generation
         // from a song's page to its album: that song picked there
-        let song = inside.map(\.parent.uri).flatMap { $0.hasPrefix("spotify:track:") ? $0 : nil }
-        pages.append((h, results, picked, scroll, field.stringValue, listed))
+        let song = inside.map(\.parent).flatMap { $0.isTrack ? $0.uri : nil }
+        pages.append(Page(parent: h, was: snapshot))
         (results, listed) = ([], [])
         field.stringValue = ""
         setPlaceholder()
         (picked, scroll, note, busy) = (0, 0, nil, true)
         card.needsDisplay = true
-        ask(["launcher", h.uri.hasPrefix("spotify:track:") ? "song" : "songs", h.uri]) { code, text in
+        ask(["launcher", h.isTrack ? "song" : "songs", h.uri]) { code, text in
             guard self.generation == g, self.inside != nil else { return }
             self.busy = false
             if code == 0 {
@@ -684,13 +745,18 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// ←, ⌫ or esc inside: back to what it was opened from, with the words that were in the bar.
     func goBack() -> Bool {
         if stopAdding() { return true }
-        guard let i = pages.popLast() else { return false }
+        guard let p = pages.popLast() else { return false }
+        restore(p.was)
+        return true
+    }
+
+    /// Back to what was on screen (from a page, or from adding).
+    func restore(_ s: Snapshot) {
         generation += 1
-        (results, listed, picked, scroll, note, busy) = (i.back, i.listed, i.picked, i.scroll, nil, false)
-        field.stringValue = i.query
+        (results, listed, picked, scroll, note, busy) = (s.back, s.listed, s.picked, s.scroll, nil, false)
+        field.stringValue = s.query
         setPlaceholder()
         card.needsDisplay = true
-        return true
     }
 
     /// ⌘⌫: out of every page (and adding), to the empty bar.
@@ -703,7 +769,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// Inside a list: its rows that have every typed word in their name or subtitle (artists).
     /// Emptied, the song that was picked stays picked.
     func filterList() {
-        guard !busy, !listed.isEmpty else { return }
+        guard !busy else { return }
+        // a page that came back empty says so (an error that came instead stays)
+        guard !listed.isEmpty else {
+            if note == nil { note = "no songs" }
+            card.needsDisplay = true
+            return
+        }
         let words = query.lowercased().split(separator: " ")
         let keep = results.indices.contains(picked) ? results[picked].uri : nil
         results = words.isEmpty ? listed : listed.filter { h in
@@ -736,13 +808,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         guard results.indices.contains(picked) else { return }
         let uri = results[picked].uri
         // a song inside an album or playlist plays it from there on; an artist's, on its own
-        let from = inside.map(\.parent).flatMap { $0.list && !queue && uri.hasPrefix("spotify:track:") ? $0.uri : nil }
+        let from = inside.map(\.parent).flatMap { $0.list && !queue && results[picked].isTrack ? $0.uri : nil }
         let args = queue ? ["launcher", "queue", uri] : from.map { ["play", $0, "--from", uri] } ?? ["launcher", "play", uri]
         ask(args) { code, text in
             if code == 0 {
                 self.hide()
             } else {
-                self.say(firstLine(text), "exclamationmark.triangle.fill", bad: true)
+                self.fail(text)
             }
         }
     }
@@ -750,13 +822,15 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// ⌘C: the link to what's playing on the home page (empty search, recents showing),
     /// otherwise to the picked result. A row's menu passes `row` to copy that row's link.
     func copyLink(row: Bool = false) {
-        let home = query.isEmpty && inside == nil
-        let uri = (row || !home) && results.indices.contains(picked) ? results[picked].uri : now?.uri
+        let uri = (row || !onHome) && results.indices.contains(picked) ? results[picked].uri : now?.uri
         guard let link = uri.flatMap(shareLink) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(link, forType: .string)
         say("Link copied", "link")
     }
+
+    /// Something went wrong: the first line of the player's answer, in a red toast.
+    func fail(_ text: String) { say(firstLine(text), "exclamationmark.triangle.fill", bad: true) }
 
     /// Show a toast; it goes by itself (an error stays a little longer). Two redraws, no animation.
     func say(_ text: String, _ symbol: String, bad: Bool = false) {
@@ -778,8 +852,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// row's menu, for that row; `playing`: what's playing regardless, for the foot's heart. Its
     /// uri, name and whether it's liked.
     func target(row: Bool = false, playing: Bool = false) -> (uri: String, name: String, liked: Bool, cover: String)? {
-        let home = query.isEmpty && inside == nil
-        if !playing, row || !home, results.indices.contains(picked), results[picked].song {
+        if !playing, row || !onHome, results.indices.contains(picked), results[picked].song {
             let h = results[picked]
             return (h.uri, h.name, h.liked, h.cover)
         }
@@ -789,7 +862,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// Every copy of the song on screen (and what's playing) shown liked or not.
     func markLiked(_ uri: String, _ on: Bool) {
         for i in results.indices where results[i].uri == uri { results[i].liked = on }
-        for i in adding?.back.indices ?? 0..<0 where adding!.back[i].uri == uri { adding!.back[i].liked = on }
+        for i in adding?.was.back.indices ?? 0..<0 where adding!.was.back[i].uri == uri { adding!.was.back[i].liked = on }
         for i in listed.indices where listed[i].uri == uri { listed[i].liked = on }
         if now?.uri == uri { now?.liked = on }
         card.needsDisplay = true
@@ -817,20 +890,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
                 self.say(on ? "Added to Liked Songs" : "Removed from Liked Songs", on ? "heart.fill" : "heart.slash")
             } else {
                 self.markLiked(t.uri, !on)
-                self.say(firstLine(text), "exclamationmark.triangle.fill", bad: true)
-            }
-        }
-    }
-
-    /// Put the song in one of your playlists; one that has it already isn't given it twice.
-    func add(_ uri: String, to p: Hit) {
-        ask(["add", p.uri, uri]) { code, text in
-            if code != 0 {
-                self.say(firstLine(text), "exclamationmark.triangle.fill", bad: true)
-            } else if text.hasPrefix("was in") {
-                self.say("Already in \(p.name)", "checkmark.circle")
-            } else {
-                self.say("Added to \(p.name)", "text.badge.plus")
+                self.fail(text)
             }
         }
     }
@@ -844,7 +904,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         guard var song = Hit(Substring(line)) else { return }
         song.liked = t.liked
         generation += 1  // searches and pages on their way are moot
-        adding = Adding(song: song, has: nil, back: results, pages: pages, picked: picked, scroll: scroll, query: field.stringValue, listed: listed)
+        adding = Adding(song: song, has: nil, was: snapshot, pages: pages)
         (pages, listed, busy, note) = ([], [], false, nil)
         field.stringValue = ""
         setPlaceholder()
@@ -860,12 +920,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     func stopAdding() -> Bool {
         guard let a = adding else { return false }
         adding = nil
-        generation += 1
-        field.stringValue = a.query
-        setPlaceholder()
-        (results, pages, picked, scroll, note, busy) = (a.back, a.pages, a.picked, a.scroll, nil, false)
-        listed = a.listed
-        card.needsDisplay = true
+        pages = a.pages
+        restore(a.was)
         return true
     }
 
@@ -894,7 +950,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             if code != 0 {
                 self.setHas(p.uri, had)
                 if liked { self.markLiked(uri, had) }
-                self.say(firstLine(text), "exclamationmark.triangle.fill", bad: true)
+                self.fail(text)
             } else if !had && text.hasPrefix("was in") {
                 self.say("Already in \(p.name)", "checkmark.circle")
             } else if had {
@@ -913,24 +969,19 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         card.needsDisplay = true
     }
 
-    func toggleShuffle() {
-        guard var n = now else { return }
-        n.shuffle.toggle()
-        now = n
-        card.needsDisplay = true
-        card.syncButtons()
-        card.pulse("shuffle")
-        ask(["set", "shuffle=\(n.shuffle ? "on" : "off")"])
-    }
+    func toggleShuffle() { setMode("shuffle") { $0.shuffle.toggle(); return $0.shuffle ? "on" : "off" } }
+    func cycleRepeat() { setMode("repeat") { $0.repeatMode = ["off": "all", "all": "one"][$0.repeatMode] ?? "off"; return $0.repeatMode } }
 
-    func cycleRepeat() {
+    /// Shuffle or repeat, changed on screen at once: `change` changes what's playing and says
+    /// the new setting, which the player is then told.
+    func setMode(_ mode: String, _ change: (inout Now) -> String) {
         guard var n = now else { return }
-        n.repeatMode = ["off": "all", "all": "one"][n.repeatMode] ?? "off"
+        let to = change(&n)
         now = n
         card.needsDisplay = true
         card.syncButtons()
-        card.pulse("repeat")
-        ask(["set", "repeat=\(n.repeatMode)"])
+        card.pulse(mode)
+        ask(["set", "\(mode)=\(to)"])
     }
 
     func togglePlay() {
@@ -958,42 +1009,58 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 
     // MARK: keys
 
-    /// What the field doesn't type: arrows, return, tab, escape, and the control keys.
+    /// What the field doesn't type: arrows, return, tab, escape, and the shortcuts.
     func key(_ e: NSEvent) -> Bool {
         let m = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let (cmd, ctrl) = (m.contains(.command), m.contains(.control))
+        let (cmd, ctrl, opt, shift) = (m.contains(.command), m.contains(.control), m.contains(.option), m.contains(.shift))
         let editor = field.currentEditor() as? NSTextView
         let caretAtEnd = editor.map { $0.selectedRange.length == 0 && $0.selectedRange.location == ($0.string as NSString).length } ?? true
         let n = results.count
-        switch Int(e.keyCode) {
+        // letters by what they type, not where they sit, so ⌘L is ⌘L on Dvorak or AZERTY too
+        // (with ⌘ the layout's own letters come through, ⌥ and ⇧ aside)
+        if cmd || ctrl, let c = e.charactersIgnoringModifiers?.lowercased() {
+            switch c {
+            case "n" where ctrl && n > 0, "p" where ctrl && n > 0: move(c == "n" ? 1 : -1); return true
+            case "s" where cmd && opt: toggleShuffle(); return true
+            case "r" where cmd && opt: cycleRepeat(); return true
+            case "l" where cmd: toggleLike(); return true
+            case "p" where cmd: startAdding(); return true
+            case "r" where cmd: openRadio(); return true
+            case "c" where cmd && (editor?.selectedRange.length ?? 0) == 0: copyLink(); return true
+            // the app stays running: quitting would take ⌥Space with it
+            case "q" where cmd, "w" where cmd: hide(); return true
+            default: break
+            }
+        }
+        let code = Int(e.keyCode)
+        switch code {
         // inside a list, esc first empties what finds in it
         case kVK_Escape where inside != nil && adding == nil && !field.stringValue.isEmpty: field.stringValue = ""; filterList()
         case kVK_Escape: if !goBack() { hide() }
         case kVK_Delete where cmd: return goHome()
         case kVK_Delete where field.stringValue.isEmpty && inside != nil && adding == nil: return goBack()
-        case kVK_DownArrow where n > 0: pick((picked + 1) % n)
-        case kVK_UpArrow where n > 0: pick((picked + n - 1) % n)
-        case kVK_ANSI_N where ctrl && n > 0: pick((picked + 1) % n)
-        case kVK_ANSI_P where ctrl && n > 0: pick((picked + n - 1) % n)
+        case kVK_UpArrow where cmd && n > 0, kVK_DownArrow where cmd && n > 0: pick(code == kVK_UpArrow ? 0 : n - 1)
+        case kVK_UpArrow where n > 0, kVK_DownArrow where n > 0: move(code == kVK_UpArrow ? -1 : 1)
+        case kVK_PageUp where n > 0, kVK_PageDown where n > 0: page(code == kVK_PageUp ? -1 : 1)
         case kVK_Return, kVK_ANSI_KeypadEnter: choose(queue: cmd)
-        case kVK_Tab: nextSection(back: m.contains(.shift))
+        case kVK_Tab: nextSection(back: shift)
         case kVK_Space where field.stringValue.isEmpty && !cmd && !ctrl: togglePlay()
-        case kVK_LeftArrow where cmd && m.contains(.option): seek(-10)
-        case kVK_RightArrow where cmd && m.contains(.option): seek(10)
-        case kVK_LeftArrow where cmd && !m.contains(.shift): skip(-1)
-        case kVK_RightArrow where cmd && !m.contains(.shift): skip(1)
-        case kVK_RightArrow where caretAtEnd && !m.contains(.shift): return openPicked()
+        case kVK_LeftArrow where cmd && opt, kVK_RightArrow where cmd && opt: seek(code == kVK_LeftArrow ? -10 : 10)
+        case kVK_LeftArrow where cmd && !shift, kVK_RightArrow where cmd && !shift: skip(code == kVK_LeftArrow ? -1 : 1)
+        case kVK_RightArrow where caretAtEnd && !shift: return openPicked()
         case kVK_LeftArrow where inside != nil && adding == nil && field.stringValue.isEmpty: return goBack()
-        case kVK_ANSI_L where cmd: toggleLike()
-        case kVK_ANSI_P where cmd: startAdding()
-        case kVK_ANSI_R where cmd: openRadio()
-        case kVK_ANSI_S where ctrl: toggleShuffle()
-        case kVK_ANSI_R where ctrl: cycleRepeat()
-        case kVK_ANSI_C where cmd && (editor?.selectedRange.length ?? 0) == 0: copyLink()
-        case kVK_ANSI_Q where cmd: NSApp.terminate(nil)
         default: return false
         }
         return true
+    }
+
+    /// ↑↓: the row before or after, round from one end to the other.
+    func move(_ by: Int) { pick((picked + by + results.count) % results.count) }
+
+    /// Page up or down: a screenful of rows on, stopping at the ends.
+    func page(_ dir: Int) {
+        let step = max(shown().count - 1, 1)
+        pick(max(0, min(picked + dir * step, results.count - 1)))
     }
 
     // MARK: covers
@@ -1001,7 +1068,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     /// A cover at `size` points: Spotify's 64 px copy for a row's, its 300 px one for bigger.
     func image(_ url: String, size: CGFloat = thumb) -> NSImage? {
         guard !url.isEmpty else { return nil }
-        let u = size > thumb ? medium(url) : small(url)
+        let u = sized(url, big: size > thumb)
         let key = "\(u)#\(size)"
         if let i = images.object(forKey: key as NSString) { return i }
         if !loading.contains(key), let url = URL(string: u) {
@@ -1009,13 +1076,12 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             URLSession.shared.dataTask(with: url) { data, _, _ in
                 // decoded once, at the size it's drawn (2x), so the cache holds small bitmaps
                 let img = data.flatMap(NSImage.init(data:)).map { downsized($0, to: size * 2) }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let me = NSApp.delegate as? Launcher else { return }
-                        me.loading.remove(key)
-                        if let img { me.images.setObject(img, forKey: key as NSString) }
-                        me.card.needsDisplay = true
-                    }
+                onMain {
+                    guard let me = NSApp.delegate as? Launcher else { return }
+                    me.loading.remove(key)
+                    if let img { me.images.setObject(img, forKey: key as NSString) }
+                    fade(me.card.art, 0.15)  // the cover in over its stand-in
+                    me.card.needsDisplay = true
                 }
             }.resume()
         }
@@ -1035,6 +1101,17 @@ func downsized(_ img: NSImage, to px: CGFloat) -> NSImage {
     return out
 }
 
+/// What the view draws next crossfades in over what it showed: Core Animation's, between two
+/// renderings, so the view is drawn once all the same. Only for `Art` (covers): on the vibrant
+/// card the renderings lose the glass, and it goes a flat dark gray while it fades.
+@MainActor
+func fade(_ v: NSView, _ secs: CFTimeInterval) {
+    let t = CATransition()
+    t.type = .fade
+    t.duration = secs
+    v.layer?.add(t, forKey: kCATransition)
+}
+
 // MARK: drawing
 
 /// Everything in the card but the field: the results, a note, what's playing at the foot. Its
@@ -1047,7 +1124,11 @@ final class Card: NSView {
     // (on a layer-backed view needsDisplay reads back false, so no `if needsDisplay` here)
     override var needsDisplay: Bool { didSet { art?.needsDisplay = true } }
 
+    /// How far through the song it is, along the foot's bottom edge: `bar` in the `progress`
+    /// strip, run to its end by Core Animation (the card redrawn twice a second for it kept
+    /// ~100 MB of the window server's buffers in use).
     let progress = NSView()
+    let bar = CALayer()
     var art: Art!
     /// The foot's buttons, as image views so SF Symbols' own effects animate them (Core
     /// Animation runs those; the card isn't redrawn).
@@ -1060,8 +1141,12 @@ final class Card: NSView {
         art.wantsLayer = true
         art.autoresizingMask = [.width, .height]
         addSubview(art)
+        // layer-hosting (its layer ours, there at once) so `bar` can go in it
+        progress.layer = CALayer()
         progress.wantsLayer = true
         art.addSubview(progress)
+        bar.anchorPoint = .zero  // it grows rightward from the strip's left end
+        progress.layer?.addSublayer(bar)
         for (r, k) in buttons {
             let g = Glyph(frame: r)
             g.imageScaling = .scaleNone
@@ -1118,15 +1203,34 @@ final class Card: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// How far through the song it is, along the foot's bottom edge.
+    /// The progress bar where the song is now, and (playing) a linear run from there to the full
+    /// width over what's left of it. Paused, it stands still; a seek or a new song starts it over.
     func updateProgress() {
         guard let l = launcher else { return }
         let f = footRect
-        art.effectiveAppearance.performAsCurrentDrawingAppearance { progress.layer?.backgroundColor = NSColor.controlAccentColor.cgColor }
         progress.isHidden = l.now == nil
-        progress.frame = NSRect(x: 0, y: f.maxY - 2, width: (f.width * (l.now?.ratio ?? 0)).rounded(), height: 2)
+        progress.frame = NSRect(x: 0, y: f.maxY - 2, width: f.width, height: 2)
+        let at = (f.width * (l.now?.ratio ?? 0)).rounded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        art.effectiveAppearance.performAsCurrentDrawingAppearance { bar.backgroundColor = NSColor.controlAccentColor.cgColor }
+        bar.removeAnimation(forKey: "run")
+        bar.position = .zero
+        bar.bounds = CGRect(x: 0, y: 0, width: at, height: 2)
+        if let n = l.now, n.playing, n.len > 0, at < f.width {
+            let run = CABasicAnimation(keyPath: "bounds.size.width")
+            (run.fromValue, run.toValue) = (at, f.width)
+            run.duration = Double(n.len) / 1000 * Double(1 - at / f.width)
+            run.timingFunction = CAMediaTimingFunction(name: .linear)
+            bar.bounds.size.width = f.width  // where it ends up
+            bar.add(run, forKey: "run")
+        }
+        CATransaction.commit()
         syncButtons()
     }
+
+    /// Closed: the bar stops running (the next open starts it again).
+    func stopProgress() { bar.removeAnimation(forKey: "run") }
 
     var footRect: NSRect { NSRect(x: 0, y: bounds.height - footH, width: bounds.width, height: footH) }
     var buttons: [(NSRect, String)] {
@@ -1150,6 +1254,9 @@ final class Card: NSView {
     enum Spot: Equatable { case none, row(Int), cover(Int), open(Int), back }
     var spot: Spot = .none
 
+    /// Inside an album: rows show their track numbers where covers go.
+    var numbered: Bool { launcher?.inside?.parent.uri.hasPrefix("spotify:album:") ?? false }
+
     func thumbRect(_ r: NSRect) -> NSRect { NSRect(x: r.minX + 12, y: r.midY - thumb / 2, width: thumb, height: thumb) }
     func chevronRect(_ r: NSRect) -> NSRect { NSRect(x: r.maxX - 30, y: r.minY, width: 30, height: r.height) }
 
@@ -1157,7 +1264,6 @@ final class Card: NSView {
         guard let l = launcher else { return .none }
         if let (i, _, r) = rowRects().first(where: { NSMouseInRect(p, $0.2, true) }) {
             if l.adding != nil { return .row(i) }  // a whole row adds to that list
-            let numbered = l.inside?.parent.uri.hasPrefix("spotify:album:") ?? false
             if !numbered && NSMouseInRect(p, thumbRect(r).insetBy(dx: -6, dy: -4), true) { return .cover(i) }
             if l.results[i].opens && NSMouseInRect(p, chevronRect(r), true) { return .open(i) }
             return .row(i)
@@ -1224,7 +1330,7 @@ final class Card: NSView {
         case .row(let i):
             launcher.pick(i)
             let h = launcher.results[i]
-            if h.opens && !h.uri.hasPrefix("spotify:track:") && !queue {
+            if h.opens && !h.isTrack && !queue {
                 _ = launcher.openPicked()
                 trackMouse(p)
             } else {
@@ -1272,16 +1378,16 @@ final class Card: NSView {
         add("Add to Queue", "text.line.last.and.arrowtriangle.forward", "\r", .command) { l.choose(queue: true) }
         if h.song {
             m.addItem(.separator())
-            if h.uri.hasPrefix("spotify:track:") {
+            if h.isTrack {
                 add(h.liked ? "Remove from Liked Songs" : "Add to Liked Songs", h.liked ? "heart.slash" : "heart", "l", .command) { l.toggleLike(row: true) }
             }
             add("Add to Playlist…", "text.badge.plus", "p", .command) { l.startAdding(row: true) }
-            if h.uri.hasPrefix("spotify:track:") {
+            if h.isTrack {
                 add("Go to Song Radio", "dot.radiowaves.left.and.right", "r", .command) { l.openRadio(row: true) }
             }
         }
         if h.opens {
-            add(h.uri.hasPrefix("spotify:track:") ? "Album, Artists and Radio" : "Open", "chevron.right", String(UnicodeScalar(NSRightArrowFunctionKey)!)) {
+            add(h.isTrack ? "Album, Artists and Radio" : "Open", "chevron.right", String(UnicodeScalar(NSRightArrowFunctionKey)!)) {
                 _ = l.openPicked()
                 self.trackMouse()
             }
@@ -1327,16 +1433,14 @@ final class Card: NSView {
         let text = NSColor.labelColor
 
         // the bar's magnifier, lit while a search is on its way
-        if let mag = symbol("magnifyingglass", 18, .medium, l.busy ? text : .secondaryLabelColor) {
-            mag.draw(in: NSRect(x: 22, y: (barH - mag.size.height) / 2, width: mag.size.width, height: mag.size.height))
-        }
+        let mag = symbol("magnifyingglass", 18, .medium, l.busy ? text : .secondaryLabelColor)
+        drawCentered(mag, at: NSPoint(x: 22 + (mag?.size.width ?? 0) / 2, y: barH / 2))
 
         let listed = !l.results.isEmpty || l.header != nil || l.busy
         if listed {
             NSColor.separatorColor.setFill()
             NSRect(x: 20, y: barH, width: bounds.width - 40, height: 1).fill()
         }
-        let numbered = l.inside?.parent.uri.hasPrefix("spotify:album:") ?? false
         if let page = l.header {
             drawPage(page, text: text)
         }
@@ -1350,7 +1454,7 @@ final class Card: NSView {
                 text.withAlphaComponent(on ? 0.13 : 0.05).setFill()
                 NSBezierPath(roundedRect: r, xRadius: 12, yRadius: 12).fill()
             }
-            let t = NSRect(x: r.minX + 12, y: r.midY - thumb / 2, width: thumb, height: thumb)
+            let t = thumbRect(r)
             if numbered {
                 draw(h.number > 0 ? "\(h.number)" : "", at: t.offsetBy(dx: 0, dy: 6), size: 12, weight: .medium, color: .tertiaryLabelColor, align: .center, mono: true)
             }
@@ -1358,9 +1462,7 @@ final class Card: NSView {
             if let a = l.adding {
                 // adding: ✓ where the song is, and on the picked row what ⏎ does
                 let has = a.has?.contains(h.uri) ?? false
-                if has, let tick = symbol("checkmark", 12, .bold, .controlAccentColor) {
-                    tick.draw(in: NSRect(x: right - 14 + (14 - tick.size.width) / 2, y: r.midY - tick.size.height / 2, width: tick.size.width, height: tick.size.height))
-                }
+                if has { drawCentered(symbol("checkmark", 12, .bold, .controlAccentColor), at: NSPoint(x: right - 7, y: r.midY)) }
                 right -= 22
                 if on || i == l.hover {
                     draw(has ? "⏎ Remove" : "⏎ Add", at: NSRect(x: right - 70, y: r.midY - 8, width: 70, height: 16), size: 11.5, weight: .medium, color: .tertiaryLabelColor, align: .right)
@@ -1373,9 +1475,7 @@ final class Card: NSView {
             if h.song {
                 // a liked song's heart, small and gray like the chevron, in a slot every song row keeps so
                 // the lengths line up
-                if h.liked, let heart = symbol("heart.fill", 10, .semibold, .secondaryLabelColor) {
-                    heart.draw(in: NSRect(x: right - 12 + (12 - heart.size.width) / 2, y: r.midY - heart.size.height / 2, width: heart.size.width, height: heart.size.height))
-                }
+                if h.liked { drawCentered(symbol("heart.fill", 10, .semibold, .secondaryLabelColor), at: NSPoint(x: right - 6, y: r.midY)) }
                 right -= 20
             }
             if h.ms > 0 {
@@ -1416,13 +1516,11 @@ final class Card: NSView {
                 let top = listTop + l.topH, mid = top + (footRect.minY - top) / 2
                 let name = switch n {
                 case "no results": "magnifyingglass"
-                case "no songs", "no playlist matches": "music.note.list"
+                case "no songs", "no songs match", "no playlist matches": "music.note.list"
                 case "starting spot…": "play.circle"
                 default: "exclamationmark.triangle"
                 }
-                if let img = symbol(name, 26, .regular, .tertiaryLabelColor) {
-                    img.draw(in: NSRect(x: (bounds.width - img.size.width) / 2, y: mid - 26 - img.size.height / 2, width: img.size.width, height: img.size.height))
-                }
+                drawCentered(symbol(name, 26, .regular, .tertiaryLabelColor), at: NSPoint(x: bounds.midX, y: mid - 26))
                 draw(n.prefix(1).uppercased() + n.dropFirst(), at: NSRect(x: 40, y: mid, width: bounds.width - 80, height: 36), size: 13, weight: .medium, color: .secondaryLabelColor, align: .center)
             }
         }
@@ -1476,7 +1574,6 @@ final class Card: NSView {
     /// What isn't vibrant, drawn by `art` over the rest: covers and the picked row's accent.
     func drawArt() {
         guard let l = launcher else { return }
-        let numbered = l.inside?.parent.uri.hasPrefix("spotify:album:") ?? false
         if let p = l.header {
             drawThumb(l.image(p.cover, size: pageArt), in: pageArtRect, round: p.round, liked: p.uri == "liked")
         }
@@ -1494,9 +1591,7 @@ final class Card: NSView {
                     let rad = h.round ? t.width / 2 : 6
                     NSColor.black.withAlphaComponent(spot == .cover(i) ? 0.55 : 0.35).setFill()
                     NSBezierPath(roundedRect: t, xRadius: rad, yRadius: rad).fill()
-                    if let play = symbol("play.fill", 11, .bold, .white) {
-                        play.draw(in: NSRect(x: t.midX - play.size.width / 2 + 1, y: t.midY - play.size.height / 2, width: play.size.width, height: play.size.height))
-                    }
+                    drawCentered(symbol("play.fill", 11, .bold, .white), at: NSPoint(x: t.midX + 1, y: t.midY))
                 }
             }
         }
@@ -1528,9 +1623,8 @@ final class Card: NSView {
         pill.lineWidth = 0.5
         pill.stroke()
         let tint: NSColor = t.bad ? .systemRed : t.symbol.hasPrefix("heart.fill") ? .systemPink : .controlAccentColor
-        if let img = symbol(t.symbol, 12, .semibold, tint) {
-            img.draw(in: NSRect(x: r.minX + 14, y: r.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
-        }
+        let img = symbol(t.symbol, 12, .semibold, tint)
+        drawCentered(img, at: NSPoint(x: r.minX + 14 + (img?.size.width ?? 0) / 2, y: r.midY))
         draw(t.text, at: NSRect(x: r.minX + 34, y: r.midY - 8, width: w - 46, height: 17), size: 12.5, weight: .medium, color: .labelColor)
     }
 
@@ -1543,15 +1637,11 @@ final class Card: NSView {
             img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         } else if liked {
             NSGradient(starting: NSColor(srgbRed: 0.27, green: 0.16, blue: 0.75, alpha: 1), ending: NSColor(srgbRed: 0.55, green: 0.75, blue: 0.85, alpha: 1))!.draw(in: r, angle: -45)
-            if let heart = symbol("heart.fill", 12, .bold, .white) {
-                heart.draw(in: NSRect(x: r.midX - heart.size.width / 2, y: r.midY - heart.size.height / 2, width: heart.size.width, height: heart.size.height))
-            }
+            drawCentered(symbol("heart.fill", 12, .bold, .white), at: NSPoint(x: r.midX, y: r.midY))
         } else {
             NSColor.quaternaryLabelColor.setFill()
             r.fill()
-            if let note = symbol("music.note", 13, .regular, .tertiaryLabelColor) {
-                note.draw(in: NSRect(x: r.midX - note.size.width / 2, y: r.midY - note.size.height / 2, width: note.size.width, height: note.size.height))
-            }
+            drawCentered(symbol("music.note", 13, .regular, .tertiaryLabelColor), at: NSPoint(x: r.midX, y: r.midY))
         }
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -1574,6 +1664,12 @@ final class Card: NSView {
         let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para, .kern: kern])
         a.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         return min(a.size().width, r.width)
+    }
+
+    /// An image (a symbol) drawn with its middle at `c`.
+    func drawCentered(_ img: NSImage?, at c: NSPoint) {
+        guard let img else { return }
+        img.draw(in: NSRect(x: c.x - img.size.width / 2, y: c.y - img.size.height / 2, width: img.size.width, height: img.size.height))
     }
 
     func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> NSImage? {

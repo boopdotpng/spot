@@ -27,7 +27,8 @@ status, search and library print them (open.spotify.com links work too).
                              queue, then the list's next 5 songs
   spot library               Liked Songs, your playlists, and the podcasts you follow
   spot search <words> [--type track|album|artist|playlist|show|episode] [-n 10]
-                             songs by default; Spotify's filters work: 'artist:radiohead year:1997'
+                             songs by default (song and podcast work as types too); Spotify's
+                             filters work: 'artist:radiohead year:1997'
   spot play <uri> [--from <song uri>]
                              a song or episode plays now, then the queue and the list carry on;
                              an album, artist (all its songs), playlist or show becomes the list
@@ -46,10 +47,11 @@ status, search and library print them (open.spotify.com links work too).
   spot set paused=yes volume=40 shuffle=on repeat=all seek=1:30
                              any of them, at once; volume and seek take +10 / -10 too,
                              repeat is off, all or one
-  spot next | prev
+  spot next | prev           skip ahead or back (after a song's first 3s, prev restarts it)
   spot watch [--before 30]   a line per event as it happens: track (a new song), playing, paused,
                              modes, skip (a media key skipped or seeked), end (nothing left to
-                             play; with autoplay on, the last song's radio follows), ending (30s before a song ends, with what's next)
+                             play; with autoplay on, the last song's radio follows), ending (30s
+                             before a song ends, with what's next)
 
 Whatever changes playback prints the status after; add and remove say what they did.";
 
@@ -61,7 +63,7 @@ fn lock_free() -> bool {
 }
 
 /// Wait up to `secs` for `ok`.
-fn wait_for(secs: u64, ok: impl Fn() -> bool) -> bool {
+pub(crate) fn wait_for(secs: u64, ok: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(secs);
     while !ok() {
         if Instant::now() >= deadline {
@@ -122,7 +124,7 @@ pub fn client(args: Vec<String>) -> i32 {
 /// answers. `say` prints how that went; the TUI doesn't, or the line would be waiting in the
 /// terminal when it closes.
 pub fn launch(say: bool) -> i32 {
-    if UnixStream::connect(sock_path()).is_ok() {
+    if running() {
         if say {
             println!("spot is already running");
         }
@@ -163,7 +165,7 @@ pub fn launch(say: bool) -> i32 {
             eprintln!("log: {}", log.display());
             return 1;
         }
-        if UnixStream::connect(sock_path()).is_ok() {
+        if running() {
             if say {
                 println!("spot is running in the background (pid {}); `spot quit` stops it", child.id());
             }
@@ -210,7 +212,8 @@ pub fn quiet(args: &[&str]) -> Option<String> {
     (lines.next()? == "0").then(|| lines.collect::<Vec<_>>().join("\n"))
 }
 
-fn connect() -> Result<UnixStream, i32> {
+/// The running player's socket. Err is the exit code, having said why: 3 when it isn't running.
+pub(crate) fn connect() -> Result<UnixStream, i32> {
     UnixStream::connect(sock_path()).map_err(|e| {
         use std::io::ErrorKind::*;
         if matches!(e.kind(), NotFound | ConnectionRefused) {

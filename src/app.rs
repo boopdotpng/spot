@@ -37,6 +37,11 @@ impl By {
         }
     }
 
+    /// Only the names known, not their pages.
+    pub fn named(names: String) -> By {
+        By { names, artists: Vec::new() }
+    }
+
     /// One artist's.
     pub fn one(uri: String, name: String) -> By {
         By { names: name.clone(), artists: vec![(uri, name)] }
@@ -119,6 +124,10 @@ impl Sel {
     }
     pub fn select(&mut self, i: Option<usize>) {
         self.0 = i;
+    }
+    /// Keep the cursor on one of `n` rows (on the first if it had none).
+    pub fn fit(&mut self, n: usize) {
+        self.0 = Some(self.0.unwrap_or(0).min(n.saturating_sub(1)));
     }
 }
 
@@ -239,12 +248,12 @@ impl App {
                 let n = p.len();
                 pin_order(&mut p, &self.pinned);
                 self.playlists = p;
-                self.pl_state.select(Some(self.pl_state.selected().unwrap_or(0).min(n.saturating_sub(1))));
+                self.pl_state.fit(n);
             }
             Msg::Shows(s) => {
                 self.shows = podcast_home().into_iter().chain(s).collect();
                 let n = self.shows.len();
-                self.sh_state.select(Some(self.sh_state.selected().unwrap_or(0).min(n.saturating_sub(1))));
+                self.sh_state.fit(n);
             }
             Msg::Replace { view, tracks } => {
                 if self.view_mut(view).is_some_and(|v| v.key == "liked") {
@@ -272,6 +281,7 @@ impl App {
                 log::error!("audio session: {e}");
                 self.status = e;
             }
+            Msg::Open { uri, name } => self.open_found_playlist(uri, name),
             Msg::Status(e) => {
                 log::info!("status: {e}");
                 self.status = e;
@@ -365,7 +375,7 @@ impl App {
                 v.set_top();
                 if view == self.view.id {
                     let n = self.overview_len();
-                    self.tr_state.select(Some(self.tr_state.selected().unwrap_or(0).min(n.saturating_sub(1))));
+                    self.tr_state.fit(n);
                 }
             }
             Msg::Found { view, found } => {
@@ -440,10 +450,6 @@ impl App {
             Msg::Remote(r) => self.on_remote(r),
             Msg::Quit => self.quit = true,
         }
-    }
-
-    pub fn is_pinned(&self, p: &Playlist) -> bool {
-        p.id.as_ref().is_some_and(|id| self.pinned.contains(id))
     }
 
     /// Pin a playlist to the top of the sidebar, or put it back where Spotify lists it. The

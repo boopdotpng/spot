@@ -86,8 +86,13 @@ pub fn lastfm_login(rt: &tokio::runtime::Handle, http: &reqwest::Client, key: &s
     Ok(sk)
 }
 
+/// The Last.fm session key, once the browser login has made one.
+fn session_key() -> Option<String> {
+    fs::read_to_string(session_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub fn lastfm_connected() -> bool {
-    fs::read_to_string(session_path()).is_ok_and(|s| !s.trim().is_empty())
+    session_key().is_some()
 }
 
 /// Scrobbling, if set up, connected (onboarding does the browser login) and not turned off
@@ -98,19 +103,26 @@ pub fn lastfm_setup(http: &reqwest::Client, on: bool, tx: mpsc::Sender<Msg>) -> 
         return None;
     }
     let (key, secret) = lastfm_creds()?;
-    let Some(sk) = fs::read_to_string(session_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+    let Some(sk) = session_key() else {
         log::warn!("last.fm has keys but isn't connected; `spot setup` connects it. Not scrobbling");
         return None;
     };
     Some(LastFm::new(http.clone(), key, secret, sk, tx))
 }
 
-/// Browser approval: Last.fm redirects to <redirect host>/lastfm?token=…, caught here.
-fn lastfm_token(key: &str, redirect: &str, cancelled: &mut dyn FnMut() -> bool) -> Result<String, String> {
-    use std::io::{BufRead, Write};
+/// Where Last.fm sends the browser back to: /lastfm on the redirect's host, which the user's API
+/// account has to name as its callback.
+pub fn lastfm_callback(redirect: &str) -> Result<reqwest::Url, String> {
     let mut cb = reqwest::Url::parse(redirect).map_err(|e| e.to_string())?;
     cb.set_path("/lastfm");
     cb.set_query(None);
+    Ok(cb)
+}
+
+/// Browser approval: Last.fm redirects to <redirect host>/lastfm?token=…, caught here.
+fn lastfm_token(key: &str, redirect: &str, cancelled: &mut dyn FnMut() -> bool) -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    let cb = lastfm_callback(redirect)?;
     let addr = cb.socket_addrs(|| None).ok().and_then(|a| a.first().copied()).ok_or("bad redirect address")?;
     let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("listen on {addr}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -218,10 +230,10 @@ impl LastFm {
                         log::info!("last.fm: {} scrobbled, {} ignored", a["accepted"], a["ignored"]);
                     }
                     Err((9, e)) => {
-                        // session revoked on last.fm: log in again next start, keep the queue
+                        // session revoked on last.fm: `spot setup` logs in again; keep the queue
                         log::warn!("last.fm session rejected: {e}");
                         let _ = fs::remove_file(session_path());
-                        let _ = self.tx.send(Msg::Status("Last.fm login was revoked; restart spot to log in again".into()));
+                        let _ = self.tx.send(Msg::Status("Last.fm login was revoked; `spot setup` logs in again".into()));
                         return;
                     }
                     // offline, Last.fm down or rate limiting: keep them for later

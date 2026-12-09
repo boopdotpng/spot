@@ -22,6 +22,10 @@ impl Dest {
     pub fn key(&self) -> String {
         self.id.clone().unwrap_or_else(|| "liked".into())
     }
+    /// Whether `t` can go in it: episodes go in playlists, not Liked Songs.
+    pub fn takes(&self, t: &Track) -> bool {
+        self.id.is_some() || !t.is_episode()
+    }
 }
 
 /// A save, done: each place and how it went, and those it didn't need doing in.
@@ -116,8 +120,7 @@ impl App {
         let rows: Vec<PickRow> = self
             .dests()
             .into_iter()
-            // episodes can go in playlists, not Liked Songs
-            .filter(|d| d.id.is_some() || !track.is_episode())
+            .filter(|d| d.takes(&track))
             .map(|dest| PickRow { has: self.cached_has(&dest.key(), &track.uri), dest, marked: false })
             .collect();
         // the marks are the cache's until Spotify says, a row at a time
@@ -152,9 +155,8 @@ impl App {
         let n = p.shown().len();
         match key {
             Key::Esc => self.picker = None,
-            Key::Char('c') if ctrl => self.picker = None,
-            Key::Down | Key::Char('n') if key == Key::Down || ctrl => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
-            Key::Up | Key::Char('p') if key == Key::Up || ctrl => p.sel = p.sel.saturating_sub(1),
+            Key::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
+            Key::Up => p.sel = p.sel.saturating_sub(1),
             Key::Tab | Key::BackTab => {
                 if let Some(&i) = p.shown().get(p.sel) {
                     p.rows[i].marked ^= true;
@@ -199,8 +201,7 @@ impl App {
             .into_iter()
             .map(|d| {
                 let mut seen = HashSet::new();
-                // episodes can't be liked
-                let uris = tracks.iter().filter(|t| (d.id.is_some() || !t.is_episode()) && seen.insert(&t.uri)).map(|t| t.uri.clone()).collect();
+                let uris = tracks.iter().filter(|t| d.takes(t) && seen.insert(&t.uri)).map(|t| t.uri.clone()).collect();
                 // what the cache has, in case Spotify can't say
                 let cached = self.cached_list(&d.key()).iter().map(|t| t.uri.clone()).collect();
                 (d, uris, cached)
@@ -278,7 +279,7 @@ impl App {
     fn cache_saved(&mut self, key: &str, tracks: &[Track], on: bool) {
         let mut list = (*self.cached_list(key)).clone();
         if on {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let now = now_secs();
             let new: Vec<Track> = tracks
                 .iter()
                 .filter(|t| !list.iter().any(|h| h.uri == t.uri) && (key != "liked" || !t.is_episode()))

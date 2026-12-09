@@ -1,6 +1,6 @@
 // Keyboard: reading keys from the terminal, and what each one does. Typing in the search and
 // find prompts edits their text (set_search, set_find); the keys that aren't typing (enter, esc,
-// tab, arrows) go to on_search_key / on_find_key, and the rest to on_key.
+// tab, arrows) go to on_search_key / on_find_key, ctrl keys stay in on_press, the rest to on_key.
 
 use crate::*;
 
@@ -33,47 +33,30 @@ const DETACHED: &str = "detached; `spot` brings it back";
 
 impl App {
     /// A key from the terminal: the prompts' typing, keys only the TUI has, then on_key.
-    pub fn on_press(&mut self, Press { key: k, ctrl }: Press) {
+    pub fn on_press(&mut self, Press { key, ctrl }: Press) {
         // wherever you are: like closing the terminal, not like q
-        if ctrl && k == Key::Char('c') {
+        if ctrl && key == Key::Char('c') {
             return self.detach_terminal_saying(DETACHED);
         }
+        // ctrl+n / ctrl+p move as the arrows do, in the lists and every prompt
+        let k = match key {
+            Key::Char('n') if ctrl => Key::Down,
+            Key::Char('p') if ctrl => Key::Up,
+            k => k,
+        };
         if self.picker.is_some() {
             return self.on_picker_key(Press { key: k, ctrl });
         }
-        if let Some(mut text) = self.find.clone() {
+        // the find and search prompts: typing edits their text, the rest goes to their keys
+        let typing = self.find.clone().map(|t| (t, true)).or_else(|| self.input.clone().map(|t| (t, false)));
+        if let Some((mut text, find)) = typing {
             match k {
-                Key::Char('n') if ctrl => self.move_sel(1),
-                Key::Char('p') if ctrl => self.move_sel(-1),
-                Key::Backspace => {
-                    text.pop();
-                    self.set_find(&text);
-                }
-                Key::Char(c) if !ctrl => {
-                    text.push(c);
-                    self.set_find(&text);
-                }
-                _ => {
-                    self.on_find_key(k);
-                }
+                Key::Backspace => _ = text.pop(),
+                Key::Char(c) if !ctrl => text.push(c),
+                _ if find => return self.on_find_key(k),
+                _ => return self.on_search_key(k),
             }
-            return;
-        }
-        if let Some(mut text) = self.input.clone() {
-            match k {
-                Key::Backspace => {
-                    text.pop();
-                    self.set_search(&text);
-                }
-                Key::Char(c) if !ctrl => {
-                    text.push(c);
-                    self.set_search(&text);
-                }
-                _ => {
-                    self.on_search_key(k);
-                }
-            }
-            return;
+            return if find { self.set_find(&text) } else { self.set_search(&text) };
         }
         if self.help {
             // any key closes the key help
@@ -82,25 +65,12 @@ impl App {
         }
         self.status.clear();
         match k {
-            Key::Char('q') if !ctrl => self.quit = true,
-            Key::Char('d') if !ctrl => self.detach_terminal_saying(DETACHED),
-            Key::Char('/') if !ctrl => self.input = Some(String::new()),
-            Key::Char('?') => self.help = true,
             Key::Char('t') if ctrl => self.flash(format!("theme: {}", cycle_family())),
             Key::Char('f') if ctrl => self.set_find(""),
             Key::Char('d') if ctrl => self.move_sel(15),
             Key::Char('u') if ctrl => self.move_sel(-15),
-            Key::Char('[') => self.back(),
-            Key::Char(']') => self.forward(),
-            Key::Char('*') if self.focus == Focus::Playlists && !self.podcasts => {
-                if let Some(i) = self.pl_state.selected() {
-                    self.toggle_pin(i);
-                }
-            }
             _ if ctrl => {}
-            _ => {
-                self.on_key(k, false);
-            }
+            _ => self.on_key(k),
         }
     }
 
@@ -112,8 +82,8 @@ impl App {
         self.tr_state.select(Some(0));
     }
 
-    /// The find field's keys that aren't typing. True when it took the key.
-    pub fn on_find_key(&mut self, k: Key) -> bool {
+    /// The find field's keys that aren't typing.
+    pub fn on_find_key(&mut self, k: Key) {
         match k {
             Key::Esc => self.close_find(),
             Key::Enter => {
@@ -127,9 +97,8 @@ impl App {
             Key::Up => self.move_sel(-1),
             Key::PageDown => self.move_sel(15),
             Key::PageUp => self.move_sel(-15),
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     /// The search field's text changed: results come as you type.
@@ -142,8 +111,8 @@ impl App {
     }
 
     /// The search field's keys that aren't typing: enter plays the top result, tab goes into the
-    /// results, esc goes back to what was open. True when it took the key.
-    pub fn on_search_key(&mut self, k: Key) -> bool {
+    /// results, esc goes back to what was open.
+    pub fn on_search_key(&mut self, k: Key) {
         match k {
             Key::Enter => {
                 let typed = self.input.as_deref().is_some_and(|q| !q.trim().is_empty());
@@ -186,9 +155,10 @@ impl App {
                     self.move_sel(1);
                 }
             }
-            _ => return false,
+            Key::PageDown if self.live_search => self.move_sel(15),
+            Key::PageUp if self.live_search => self.move_sel(-15),
+            _ => {}
         }
-        true
     }
 
     /// Enter on a search: play the highlighted song, or the album from its first (opened too,
@@ -211,17 +181,23 @@ impl App {
         }
     }
 
-    /// A key while no prompt has the keyboard. `cmd`: a modifier was held. True when it did something.
-    pub fn on_key(&mut self, k: Key, cmd: bool) -> bool {
-        if self.help {
-            // any key closes the key help
-            self.help = false;
-            return true;
-        }
+    /// A key while no prompt has the keyboard.
+    pub fn on_key(&mut self, k: Key) {
         match k {
-            _ if cmd => return false,
-            Key::Char('S') if self.dated() => self.set_sort(self.sort.next()),
-            Key::Char('S') => self.flash("S sorts playlists by date added"),
+            Key::Char('q') => self.quit = true,
+            Key::Char('d') => self.detach_terminal_saying(DETACHED),
+            Key::Char('/') => self.input = Some(String::new()),
+            Key::Char('?') => self.help = true,
+            Key::Char('[') => self.back(),
+            Key::Char(']') => self.forward(),
+            Key::Char('*') if self.focus == Focus::Playlists && !self.podcasts => {
+                if let Some(i) = self.pl_state.selected() {
+                    self.toggle_pin(i);
+                }
+            }
+            // `v`: how the open list is shown; a playlist's order, an artist page's part
+            Key::Char('v') if self.dated() => self.set_sort(self.sort.next()),
+            Key::Char('v') => self.toggle_artist_mode(),
             // cards: left and right go card to card, up and down line to line
             Key::Left | Key::Char('h') if self.focus == Focus::Tracks && self.grid_move(-1, 0) == Some(true) => {}
             Key::Right | Key::Char('l') if self.focus == Focus::Tracks && self.grid_move(1, 0).is_some() => {}
@@ -244,8 +220,9 @@ impl App {
             Key::Char('P') => self.play_from_view(None),
             Key::Char('a') => self.goto_album(),
             Key::Char('A') => self.goto_artist(),
+            Key::Char('R') => self.goto_radio(),
+            Key::Char('y') => self.copy_link(),
             Key::Char('m') => self.toggle_podcasts(),
-            Key::Char('v') => self.toggle_artist_mode(),
             Key::Char('f') => self.cycle_releases(),
             Key::Esc | Key::Backspace => self.back(),
             Key::Char('n') => self.skip_soon(1),
@@ -268,9 +245,8 @@ impl App {
             Key::Char('g') | Key::Home => self.move_sel(isize::MIN / 2),
             Key::Char('G') | Key::End => self.move_sel(isize::MAX / 2),
             Key::Char('M') => self.move_to_middle(),
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     /// Enter: open the sidebar's list, or play / open the row.

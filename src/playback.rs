@@ -305,18 +305,6 @@ impl App {
     }
 
     /// Queue the whole open list. `start` = chosen track; None = from the top (or a random track if shuffling).
-    /// Shuffle the open list and play it: now if it's here, or once it's loaded.
-    pub fn shuffle_play_view(&mut self) {
-        if !self.shuffle {
-            self.toggle_shuffle();
-        }
-        if self.view.loading || self.view.tracks.is_empty() {
-            self.shuffle_on_load = Some(self.view.id);
-        } else {
-            self.play_from_view(None);
-        }
-    }
-
     pub fn play_from_view(&mut self, start: Option<usize>) {
         if self.view.kind != Kind::Tracks || self.view.tracks.is_empty() {
             return;
@@ -328,14 +316,7 @@ impl App {
                 Some(after) => self.play_upcoming(after),
             };
         }
-        let q = Queue {
-            key: self.view.queue_key(),
-            name: self.view.queue_name(),
-            tracks: self.view.tracks.clone(),
-            order: vec![],
-            pos: 0,
-            sorted: self.view.order.clone(),
-        };
+        let q = Queue { sorted: self.view.order.clone(), ..Queue::new(self.view.queue_key(), self.view.queue_name(), self.view.tracks.clone()) };
         self.play_queue(q, start);
     }
 
@@ -365,13 +346,13 @@ impl App {
             let name = name.unwrap_or_else(|| q.name.split(" · ").next().unwrap_or(&q.name).to_string());
             return link(artist.into(), name, "Artist".into(), read_artist(artist).and_then(|a| a.portrait));
         }
-        if key.starts_with("spotify:track:") || key.starts_with("spotify:episode:") {
+        if is_song(key) {
             return first.map(|t| (song_link(t), album_link(t)));
         }
         if key.starts_with("spotify:album:") {
             return link(key.into(), q.name.clone(), format!("Album · {}", first.map_or("", |t| t.artists.as_str())), first.and_then(|t| t.cover.clone()));
         }
-        if key.starts_with("spotify:show:") {
+        if is_show(key) {
             return link(key.into(), q.name.clone(), "Podcast".into(), first.and_then(|t| t.cover.clone()));
         }
         if key.contains(':') {
@@ -406,14 +387,14 @@ impl App {
     }
 
     /// A song heard for HEARD_MS goes into the recently played. Run from `tick`.
-    pub fn note_heard(&mut self) -> bool {
+    pub fn note_heard(&mut self) {
         if self.heard || !self.playing || self.position() < HEARD_MS {
-            return false;
+            return;
         }
         self.heard = true;
-        let Some((l, album)) = self.now().map(|t| (song_link(t), album_link(t))) else { return false };
-        self.remember(l, album);
-        true
+        if let Some((l, album)) = self.now().map(|t| (song_link(t), album_link(t))) {
+            self.remember(l, album);
+        }
     }
 
     /// Play what's now current, as a new choice: no retry spent on it, no skip still settling.
@@ -631,13 +612,6 @@ impl App {
             ev,
             PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } | PlayerEvent::Stopped { .. } | PlayerEvent::Seeked { .. }
         );
-        self.on_player_inner(ev);
-        if sync {
-            self.sync_media();
-        }
-    }
-
-    pub fn on_player_inner(&mut self, ev: PlayerEvent) {
         let is_cur = |id: &SpotifyUri, cur: &Option<SpotifyUri>| cur.as_ref() == Some(id);
         log::debug!("player event: {ev:?}");
         match ev {
@@ -717,8 +691,7 @@ impl App {
                     if self.fails > self.queue.as_ref().map_or(0, |q| q.order.len()) {
                         log::warn!("every track in the queue failed, stopping");
                         self.status = "nothing in this list is playable".into();
-                        self.player.stop();
-                        self.want_play = false;
+                        self.run_out(None);
                     } else {
                         log::info!("skipping to the next track");
                         self.status = "can't play that track, skipping".into();
@@ -732,6 +705,9 @@ impl App {
                 self.pause_listen();
             }
             _ => {}
+        }
+        if sync {
+            self.sync_media();
         }
     }
 }
@@ -753,7 +729,7 @@ mod tests {
     #[test]
     fn a_shows_episodes_never_shuffle() {
         let tracks = Arc::new(parse_tracks(5));
-        let mut q = Queue { key: "spotify:show:x".into(), name: String::new(), tracks: tracks.clone(), order: vec![], pos: 0, sorted: vec![] };
+        let mut q = Queue::new("spotify:show:x".into(), String::new(), tracks.clone());
         q.reorder(true, Some(2));
         assert_eq!((q.order.as_slice(), q.pos), (&[0, 1, 2, 3, 4][..], 2));
     }

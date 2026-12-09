@@ -154,15 +154,7 @@ impl log::Log for FileLog {
 /// `2026-11-10T12:34:56.789Z` for a time since the Unix epoch.
 fn utc_time(since_epoch: Duration) -> String {
     let secs = since_epoch.as_secs() as i64;
-    // days since 1970 to a civil date: Howard Hinnant's civil_from_days
-    let z = secs.div_euclid(86400) + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + (m <= 2) as i64;
+    let (y, m, d) = civil_from_days(secs.div_euclid(86400));
     let t = secs.rem_euclid(86400);
     let ms = since_epoch.subsec_millis();
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", t / 3600, t / 60 % 60, t % 60)
@@ -308,7 +300,7 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let limit = audio.as_ref().map(|_| total.saturating_sub(others));
     log::info!("cache: {:.0} MB besides songs, {:.0} MB left for songs", others as f64 / 1e6, limit.unwrap_or(0) as f64 / 1e6);
     let cache = Cache::new(Some(dir.clone()), Some(dir.clone()), audio, limit).map_err(|e| e.to_string())?;
-    let refresh_path = dir.join("refresh_token");
+    let refresh_path = refresh_path();
 
     let redirect = std::env::var("SPOT_REDIRECT").unwrap_or_else(|_| REDIRECT.into());
     let client_id = client_id(settings.client_id.take())?;
@@ -491,31 +483,19 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
 
 impl App {
     /// Run the timers that are due: popups and the volume meter going away, a skip settling,
-    /// typing stopping. True when that changed what the TUI shows.
-    pub fn tick(&mut self) -> bool {
+    /// typing stopping.
+    pub fn tick(&mut self) {
         let now = Instant::now();
-        let mut changed = false;
-        if self.note.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.note = None;
-            changed = true;
-        }
-        if self.vol_until.is_some_and(|until| now >= until) {
-            self.vol_until = None;
-            changed = true;
-        }
-        if self.load_at.is_some_and(|until| now >= until) {
-            self.load_at = None;
+        self.note.take_if(|(_, until)| now >= *until);
+        self.vol_until.take_if(|until| now >= *until);
+        if self.load_at.take_if(|until| now >= *until).is_some() {
             self.load_cur();
-            changed = true;
         }
-        if self.search_at.is_some_and(|until| now >= until) {
-            self.search_at = None;
+        if self.search_at.take_if(|until| now >= *until).is_some() {
             self.run_search();
-            changed = true;
         }
-        changed |= self.note_heard();
+        self.note_heard();
         self.tick_watchers();
-        changed
     }
 
     /// When `tick` next needs to run: the earliest timer, and once a second while playing if
@@ -526,6 +506,11 @@ impl App {
         if self.playing && !self.heard {
             let at = Instant::now() + Duration::from_millis(HEARD_MS.saturating_sub(self.position()) + 5);
             next = Some(next.map_or(at, |n| n.min(at)));
+        }
+        // the spinner turns while a list loads or the session connects
+        if every_second && (self.view.loading || self.sess.borrow().is_none()) {
+            let spin = Instant::now() + SPIN;
+            next = Some(next.map_or(spin, |n| n.min(spin)));
         }
         if self.playing && (every_second || !self.ctl.watchers().is_empty()) {
             // on the clock's next whole second

@@ -82,20 +82,23 @@ impl App {
     }
 
     pub fn back(&mut self) {
-        let Some((v, sel)) = self.history.pop() else { return };
-        let here = self.selected_track().unwrap_or(0);
-        let old = std::mem::replace(&mut self.view, v);
-        self.ahead.push((old, here));
-        self.returned_to(sel);
+        self.step(false);
     }
 
     /// Forward again, to the view `back` left (`]`).
     pub fn forward(&mut self) {
-        let Some((v, sel)) = self.ahead.pop() else { return };
+        self.step(true);
+    }
+
+    /// Back through the history, or forward through what `back` left; the view left goes on
+    /// the other one.
+    fn step(&mut self, forward: bool) {
         let here = self.selected_track().unwrap_or(0);
+        let (from, to) = if forward { (&mut self.ahead, &mut self.history) } else { (&mut self.history, &mut self.ahead) };
+        let Some((v, sel)) = from.pop() else { return };
         let old = std::mem::replace(&mut self.view, v);
         if !old.key.is_empty() {
-            self.history.push((old, here));
+            to.push((old, here));
         }
         self.returned_to(sel);
     }
@@ -253,14 +256,10 @@ impl App {
         v.info = Some(Arc::default());
         let (api, tx, view) = (self.api.clone(), self.tx.clone(), v.id);
         let task = self.rt.spawn(async move {
-            match search_all(&api, &q, 10).await {
-                Ok(v) => {
-                    let _ = tx.send(Msg::Found { view, found: Box::new(found(&q, &v)) });
-                }
-                Err(error) => {
-                    let _ = tx.send(Msg::Failed { view, error });
-                }
-            }
+            let _ = tx.send(match search_all(&api, &q, 10).await {
+                Ok(v) => Msg::Found { view, found: Box::new(found(&q, &v)) },
+                Err(error) => Msg::Failed { view, error },
+            });
         });
         self.search_task = Some(task.abort_handle());
         self.show(v, back);
@@ -286,12 +285,17 @@ impl App {
             Kind::Shows => return self.open_show(l.uri, l.name, None),
             _ => {}
         }
-        // an artist's releases are theirs; a search result's line starts with whose it is
-        let by = match &self.view.artist {
+        let by = self.release_by(&l);
+        self.open_album(l.uri, l.name, by);
+    }
+
+    /// Whose a listed release is: an artist's releases are theirs; a search result's line
+    /// starts with whose it is.
+    pub fn release_by(&self, l: &Link) -> By {
+        match &self.view.artist {
             Some(name) => By::one(self.view.key.clone(), name.clone()),
-            None => By { names: l.sub.split(" · ").next().unwrap_or_default().to_string(), artists: Vec::new() },
-        };
-        self.open_album(l.uri.clone(), l.name.clone(), by);
+            None => By::named(l.sub.split(" · ").next().unwrap_or_default().to_string()),
+        }
     }
 
     /// What goto album/artist acts on: the highlighted song, else the one playing.
@@ -321,6 +325,35 @@ impl App {
         }
         let Some(uri) = id_uri("artist", t.artist_id) else { return };
         self.open_artist(uri, t.artists[..t.lead].to_string());
+    }
+
+    /// `R`: the highlighted song's radio (or the playing one's, from the sidebar).
+    pub fn goto_radio(&mut self) {
+        let Some(t) = self.target_track() else { return };
+        if t.is_episode() {
+            return self.flash("episodes have no radio");
+        }
+        self.flash("finding its radio…");
+        let (sess, tx) = (self.sess.subscribe(), self.tx.clone());
+        self.rt.spawn(async move {
+            let station = match ready(sess).await {
+                Ok(s) => radio_station(&s, &t.uri).await,
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(match station {
+                Ok((uri, name, _)) => Msg::Open { uri, name },
+                Err(e) => Msg::Status(e),
+            });
+        });
+    }
+
+    /// `y`: the highlighted song's link (or the playing one's) onto the clipboard, or shown
+    /// when there's no clipboard to put it on (over ssh).
+    pub fn copy_link(&mut self) {
+        let Some(t) = self.target_track() else { return };
+        let Some((kind, id)) = t.uri.strip_prefix("spotify:").and_then(|r| r.split_once(':')) else { return };
+        let link = format!("https://open.spotify.com/{kind}/{id}");
+        self.flash(if copy(&link) { "link copied".into() } else { link });
     }
 
     fn goto_show(&mut self, t: Track) {

@@ -9,17 +9,28 @@ mod lastfm;
 mod spotify;
 mod term;
 
-use std::{future::Future, os::unix::net::UnixStream};
+use std::future::Future;
 
 use crate::*;
 use term::*;
 
 const STEPS: usize = 4;
 
+/// What setup says when it's stopped part way.
+const STOPPED: &str = "setup stopped: run spot to pick up here";
+
+/// A setting's new value, written to config.toml only if it differs from `now`, so settings left
+/// alone keep following spot's defaults.
+fn set_if_changed<T: PartialEq + ToString>(key: &str, new: T, now: T) -> Step<()> {
+    if new != now {
+        settings::set(key, &new.to_string())?;
+    }
+    Ok(())
+}
+
 /// Logged in, with audio approved: all the player needs to start without asking.
 pub fn set_up() -> bool {
-    let id = std::env::var_os("SPOT_CLIENT_ID").is_some() || settings::load().0.client_id.is_some();
-    id && cache_dir().join("refresh_token").exists() && cache_dir().join("credentials.json").exists()
+    client_id(settings::load().0.client_id).is_ok() && refresh_path().exists() && cache_dir().join("credentials.json").exists()
 }
 
 pub struct Cx {
@@ -83,7 +94,7 @@ pub fn first_run() -> Result<Option<Handoff>, i32> {
 
 /// `spot setup`: every step again, each offering to keep what's there.
 pub fn again() -> i32 {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !terminal::tty() {
         eprintln!("spot: setup needs a terminal");
         return 2;
     }
@@ -93,7 +104,7 @@ pub fn again() -> i32 {
     };
     let screen = Screen::enter();
     let r = run(&mut cx).and_then(|s| {
-        let running = UnixStream::connect(sock_path()).is_ok();
+        let running = running();
         let restart = running && yes("Restart spot to apply?", true)?;
         if !running {
             enter("finish")?;
@@ -115,7 +126,7 @@ pub fn again() -> i32 {
 
 fn fail(e: String) -> i32 {
     if e == "setup stopped" {
-        println!("setup stopped: run spot to pick up here");
+        println!("{STOPPED}");
         return 130;
     }
     eprintln!("spot: {e}");
@@ -138,7 +149,7 @@ fn run(cx: &mut Cx) -> Step<Option<spotify::Sample>> {
         now_playing(&s.title);
     }
     let scrobbling = lastfm::step(cx)?;
-    let choices = choices::step(cx)?;
+    let choices = choices::step()?;
 
     heading(STEPS, STEPS, "Ready");
     let p = pad();
@@ -157,10 +168,7 @@ pub fn handoff(h: Handoff) {
     let s = &h.sample;
     let ok = cli::quiet(&["play", &s.uri]).is_some() && cli::quiet(&["set", &format!("seek={}", (s.at_ms() + 1500) / 1000)]).is_some();
     if ok {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline && !cli::quiet(&["status"]).is_some_and(|st| st.starts_with("playing")) {
-            std::thread::sleep(Duration::from_millis(150));
-        }
+        cli::wait_for(8, || cli::quiet(&["status"]).is_some_and(|st| st.starts_with("playing")));
     }
     s.player.stop();
 }

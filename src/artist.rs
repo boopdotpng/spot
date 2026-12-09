@@ -4,9 +4,6 @@
 
 use crate::*;
 
-/// Popular songs the overview lists.
-const TOP: usize = 10;
-
 /// A run of the cursor's stops laid out together: the popular songs (one to a line) or a
 /// section of cards (`cols` to a line).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,11 +16,6 @@ pub struct Block {
 }
 
 impl View {
-    /// The artist's overview is open (not their songs or releases).
-    pub fn overview(&self) -> Option<&ArtistInfo> {
-        self.info.as_deref()
-    }
-
     /// Which artist page this is, if it's one.
     pub fn artist_mode(&self) -> Option<ArtistMode> {
         self.artist.as_ref()?;
@@ -62,7 +54,7 @@ impl View {
     /// albums, then the singles (`f` leaves only one of them). The rest are as many as their
     /// lines hold (two for a search's albums, else one), at `cols` to a line.
     pub fn cards(&self, s: Section, cols: usize) -> Vec<&Link> {
-        let Some(info) = self.overview() else { return vec![] };
+        let Some(info) = self.info.as_deref() else { return vec![] };
         let cols = cols.max(1);
         let all = self.is_search_all();
         match s {
@@ -233,7 +225,7 @@ impl App {
     /// `v` on an artist page: overview, every song, the discography, and around.
     pub fn toggle_artist_mode(&mut self) {
         let Some(mode) = self.view.artist_mode() else {
-            self.flash("v works on artist pages");
+            self.flash("v works on artist pages and your playlists");
             return;
         };
         self.open_artist_mode(mode.next(), false);
@@ -293,14 +285,8 @@ impl App {
         match s {
             Section::Top => self.open_hit(),
             Section::Related => self.open_artist(l.uri, l.name),
-            Section::Releases if self.view.artist.is_none() => {
-                // a search's album: its line starts with whose it is
-                let names = l.sub.split(" · ").next().unwrap_or_default().to_string();
-                self.open_album(l.uri, l.name, By { names, artists: Vec::new() });
-            }
             Section::Releases | Section::Singles => {
-                let name = self.view.artist.clone().unwrap_or_default();
-                let by = By::one(self.view.key.clone(), name);
+                let by = self.release_by(&l);
                 self.open_album(l.uri, l.name, by);
             }
             Section::Playlists => self.open_found_playlist(l.uri, l.name),
@@ -309,13 +295,13 @@ impl App {
             Section::Appears if self.view.is_search_all() => {
                 let by = match self.view.hit.as_ref().and_then(|h| h.by.clone()) {
                     Some((uri, name)) => By::one(uri, name),
-                    None => By { names: String::new(), artists: Vec::new() },
+                    None => By::named(String::new()),
                 };
                 self.open_album(l.uri, l.name, by);
             }
             Section::Appears => {
                 let names = l.sub.rsplit_once("· ").map_or(l.sub.as_str(), |(_, by)| by).to_string();
-                self.open_album(l.uri, l.name, By { names, artists: Vec::new() });
+                self.open_album(l.uri, l.name, By::named(names));
             }
         }
     }
@@ -355,7 +341,7 @@ impl App {
         let l = hit.link;
         if let Some(t) = hit.song {
             let tracks: Vec<Track> = std::iter::once(t).chain(self.view.tracks.iter().cloned()).collect();
-            let q = Queue { key: self.view.queue_key(), name: self.view.queue_name(), tracks: Arc::new(tracks), order: vec![], pos: 0, sorted: vec![] };
+            let q = Queue::new(self.view.queue_key(), self.view.queue_name(), Arc::new(tracks));
             return self.play_queue(q, Some(0));
         }
         if l.uri.starts_with("spotify:artist:") {
@@ -363,7 +349,7 @@ impl App {
         }
         // its line: "Album · whose · 2020"
         let names = l.sub.split(" · ").nth(1).unwrap_or_default().to_string();
-        self.open_album(l.uri, l.name, By { names, artists: Vec::new() });
+        self.open_album(l.uri, l.name, By::named(names));
     }
 
     /// The artist page's play: every song they have, shuffled. At once from the cache (and
@@ -380,11 +366,11 @@ impl App {
             self.shuffle_on_load = Some(self.view.id);
             return;
         }
-        let q = Queue { key: uri.clone(), name: format!("{name} · all songs"), tracks: cached.clone(), order: vec![], pos: 0, sorted: vec![] };
+        let q = Queue::new(uri.clone(), format!("{name} · all songs"), cached.clone());
         self.play_queue(q, None);
         let (api, sess, tx) = (self.api.clone(), self.sess.subscribe(), self.tx.clone());
         // no view waits on this one: it only brings the cache up to date
-        self.rt.spawn(async move { fetch_list(api, sess, &uri, &cached, &tx, u64::MAX).await });
+        self.rt.spawn(async move { fetch_list(api, sess, &uri, &cached, &tx, NO_VIEW).await });
     }
 }
 

@@ -240,7 +240,7 @@ pub struct Hit {
 
 /// A song (or an episode) as a card: a search's top result.
 pub fn song_link(t: &Track) -> Link {
-    let kind = if t.uri.starts_with("spotify:episode:") { "Episode" } else { "Song" };
+    let kind = if t.is_episode() { "Episode" } else { "Song" };
     Link { uri: t.uri.clone(), name: t.name.clone(), sub: format!("{kind} · {}", t.artists), single: false, image: t.cover.clone() }
 }
 
@@ -265,15 +265,16 @@ pub enum Msg {
     Replace { view: u64, tracks: Arc<Vec<Track>> }, // fresh copy of a list that was shown from cache
     Links { view: u64, links: Vec<Link>, done: bool },
     ReplaceLinks { view: u64, links: Vec<Link> }, // fresh copy of an artist's releases shown from cache
-    Artist { view: u64, info: Arc<ArtistInfo> },
+    Artist { view: u64, info: Arc<ArtistInfo> }, // an artist's overview, fresh
     More { view: u64, links: Vec<Link> }, // a search's top result's artist: their releases, newest first
     Found { view: u64, found: Box<(Option<Hit>, ArtistInfo)> }, // a search of everything: songs, albums (releases) and artists (related)
-    About { view: u64, about: Vec<String>, artists: Vec<(String, String)> }, // an album's year and kind ("2022 album"), its release date and label, then its copyrights; and its artists (uri, name)  // an artist's overview, fresh (or None came: see lists)
+    About { view: u64, about: Vec<String>, artists: Vec<(String, String)> }, // an album's year and kind ("2022 album"), its release date and label, then its copyrights; and its artists (uri, name)
     Error(String),
     Media(MediaEvent),
     Relogin(bool), // true: waiting on browser login; false: it finished
     Connected(Result<Session, String>),
     Status(String),
+    Open { uri: String, name: String }, // a list found in the background to open (`R`'s radio)
     Ctl(Vec<String>, ctl::Reply), // a `spot <command>` request
     Loaded(ctl::Reply, ctl::Then, ctl::List), // what a `spot play` / `spot queue` named, fetched
     Watch(ctl::Watcher),
@@ -347,6 +348,11 @@ impl Sort {
 }
 
 impl Queue {
+    /// A list to play as listed, from its top.
+    pub fn new(key: String, name: String, tracks: Arc<Vec<Track>>) -> Queue {
+        Queue { key, name, tracks, order: vec![], pos: 0, sorted: vec![] }
+    }
+
     pub fn idx(&self) -> usize {
         self.order[self.pos]
     }

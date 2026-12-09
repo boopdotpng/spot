@@ -64,8 +64,6 @@ pub async fn load_list(api: Arc<Api>, sess: Sess, tx: mpsc::Sender<Msg>, view: u
     let _ = tx.send(Msg::Tracks { view, tracks: vec![], done: true });
 }
 
-/// Albums as openable links, newest first: their covers, and "2024 album · 12 songs" (or, `by`,
-/// whose they are, for releases an artist only appears on).
 /// "album", "single", "EP" or "compilation".
 fn album_kind(a: &PbAlbum) -> &'static str {
     use librespot_protocol::metadata::album::Type;
@@ -77,6 +75,8 @@ fn album_kind(a: &PbAlbum) -> &'static str {
     }
 }
 
+/// Albums as openable links, newest first: their covers, and "2024 album · 12 songs" (or, `by`,
+/// whose they are, for releases an artist only appears on).
 async fn release_links(session: &Session, albums: &[String], by: bool) -> Result<Vec<Link>, String> {
     use librespot_protocol::metadata::album::Type;
     let found = batch_meta::<PbAlbum>(session, albums, ExtensionKind::ALBUM_V4).await?;
@@ -107,10 +107,7 @@ async fn release_links(session: &Session, albums: &[String], by: bool) -> Result
 /// An artist's releases as openable album links.
 pub async fn artist_releases(sess: Sess, tx: mpsc::Sender<Msg>, view: u64, uri: String, cached: Vec<Link>) {
     let res = async {
-        let session = ready(sess).await?;
-        let albums = artist_albums(&session, &uri).await?;
-        let links = release_links(&session, &albums, false).await?;
-        save_links(&releases_path(&uri), &links);
+        let links = fresh_releases(sess, &uri).await?;
         if cached.is_empty() {
             let _ = tx.send(Msg::Links { view, links, done: true });
         } else {
@@ -131,18 +128,19 @@ pub async fn artist_releases(sess: Sess, tx: mpsc::Sender<Msg>, view: u64, uri: 
 /// A search's top result's artist: their releases for its "more by" line (and the cache their
 /// page reads). Quiet when it fails: the line just isn't there.
 pub async fn more_by(sess: Sess, tx: mpsc::Sender<Msg>, view: u64, uri: String) {
-    let res = async {
-        let session = ready(sess).await?;
-        let albums = artist_albums(&session, &uri).await?;
-        let links = release_links(&session, &albums, false).await?;
-        save_links(&releases_path(&uri), &links);
-        let _ = tx.send(Msg::More { view, links });
-        Ok::<_, String>(())
+    match fresh_releases(sess, &uri).await {
+        Ok(links) => drop(tx.send(Msg::More { view, links })),
+        Err(e) => log::warn!("more by {uri}: {e}"),
     }
-    .await;
-    if let Err(e) = res {
-        log::warn!("more by {uri}: {e}");
-    }
+}
+
+/// An artist's releases as Spotify lists them now, saved for their page.
+async fn fresh_releases(sess: Sess, uri: &str) -> Result<Vec<Link>, String> {
+    let session = ready(sess).await?;
+    let albums = artist_albums(&session, uri).await?;
+    let links = release_links(&session, &albums, false).await?;
+    save_links(&releases_path(uri), &links);
+    Ok(links)
 }
 
 fn changed(a: &[Link], b: &[Link]) -> bool {
@@ -185,7 +183,7 @@ pub async fn artist_overview(sess: Sess, tx: mpsc::Sender<Msg>, view: u64, uri: 
         // popular where the account is, else wherever Spotify lists first
         let country = session.country();
         let top = a.top_track.iter().find(|t| t.country() == country).or_else(|| a.top_track.first());
-        let top_uris: Vec<String> = top.into_iter().flat_map(|t| t.track.iter()).filter_map(|t| gid_uri("track", t.gid())).take(10).collect();
+        let top_uris: Vec<String> = top.into_iter().flat_map(|t| t.track.iter()).filter_map(|t| gid_uri("track", t.gid())).take(TOP).collect();
         let found = batch_meta::<PbTrack>(&session, &top_uris, ExtensionKind::TRACK_V4).await?;
         let top: Vec<Track> = tracks_in_order(&top_uris, &found).collect();
         let albums: Vec<String> = group_uris(&a.album_group).chain(group_uris(&a.single_group)).chain(group_uris(&a.compilation_group)).collect();
@@ -290,10 +288,8 @@ fn merge_newest(got: &[Track], cached: &[Track], total: usize) -> Option<Vec<Tra
 /// A show's episodes, newest first, or None if `cached` is still current. A web API call, unlike
 /// albums': the internal metadata doesn't list a show's episodes in the same order or with dates.
 pub async fn show_episodes(api: &Api, uri: &str, cached: &[Track], tx: &mpsc::Sender<Msg>, view: u64) -> Result<Option<Vec<Track>>, String> {
-    let id = uri.strip_prefix("spotify:show:").unwrap_or(uri);
-    let show = api.get(&format!("{API}/shows/{id}")).await.map_err(|e| format!("podcast: {e}"))?;
+    let (show, show_id) = get_show(api, uri).await?;
     let name = show["name"].as_str().unwrap_or("?").to_string();
-    let show_id = librespot_core::SpotifyId::from_base62(id).map_or(0, |i| i.id);
     let mut page = show["episodes"].clone();
     let mut got: Vec<Track> = vec![];
     loop {
@@ -312,12 +308,17 @@ pub async fn show_episodes(api: &Api, uri: &str, cached: &[Track], tx: &mpsc::Se
     Ok(Some(got))
 }
 
-/// A show's newest episodes: the first page only, the one the show itself comes with.
-pub async fn show_newest(api: &Api, uri: &str) -> Result<Vec<Track>, String> {
+/// A show from the Web API (with its first page of episodes), and its id as episodes carry it.
+async fn get_show(api: &Api, uri: &str) -> Result<(Value, u128), String> {
     let id = uri.strip_prefix("spotify:show:").unwrap_or(uri);
     let show = api.get(&format!("{API}/shows/{id}")).await.map_err(|e| format!("podcast: {e}"))?;
+    Ok((show, b62_id(id)))
+}
+
+/// A show's newest episodes: the first page only, the one the show itself comes with.
+pub async fn show_newest(api: &Api, uri: &str) -> Result<Vec<Track>, String> {
+    let (show, show_id) = get_show(api, uri).await?;
     let name = show["name"].as_str().unwrap_or("?");
-    let show_id = librespot_core::SpotifyId::from_base62(id).map_or(0, |i| i.id);
     let items = show["episodes"]["items"].as_array().into_iter().flatten();
     Ok(items.filter_map(|e| parse_episode(e, Some((name, show_id)))).collect())
 }
@@ -333,7 +334,7 @@ pub async fn load_new_episodes(api: Arc<Api>, shows: Vec<Link>, heard: HashSet<S
         tokio::spawn(async move {
             let id = s.uri.strip_prefix("spotify:show:").unwrap_or(&s.uri).to_string();
             let v = api.get(&format!("{API}/shows/{id}/episodes?limit={EACH}")).await?;
-            let show_id = librespot_core::SpotifyId::from_base62(&id).map_or(0, |i| i.id);
+            let show_id = b62_id(&id);
             let items = v["items"].as_array().into_iter().flatten();
             Ok::<_, String>(items.filter_map(|e| parse_episode(e, Some((&s.name, show_id)))).collect::<Vec<_>>())
         })
@@ -401,10 +402,8 @@ pub async fn send_tracks(
 /// The playlist's tracks, or None if `cached` is still current. Only songs the cache
 /// doesn't have get looked up.
 pub async fn playlist_tracks(sess: Sess, id: &str, cached: &[Track], tx: &mpsc::Sender<Msg>, view: u64) -> Result<Option<Vec<Track>>, String> {
-    use librespot_metadata::Metadata;
     let session = ready(sess).await?;
-    let uri = SpotifyUri::from_uri(&format!("spotify:playlist:{id}")).map_err(|e| e.to_string())?;
-    let pl = librespot_metadata::Playlist::get(&session, &uri).await.map_err(|e| format!("playlist: {e}"))?;
+    let pl = get_playlist(&session, &format!("spotify:playlist:{id}")).await?;
     let items: Vec<(String, u64)> = pl
         .contents
         .items
@@ -525,10 +524,7 @@ pub async fn resolve(api: Arc<Api>, sess: Sess, uri: &str, name: Option<String>)
         Some(n) => n,
         None if uri == "liked" => "Liked Songs".into(),
         None if uri.starts_with("spotify:playlist:") => {
-            use librespot_metadata::Metadata;
-            let session = ready(sess).await?;
-            let u = SpotifyUri::from_uri(uri).map_err(|e| e.to_string())?;
-            librespot_metadata::Playlist::get(&session, &u).await.map_or("playlist".into(), |p| p.name().to_string())
+            get_playlist(&ready(sess).await?, uri).await.map_or("playlist".into(), |p| p.name().to_string())
         }
         None if uri.starts_with("spotify:artist:") => {
             let by = tracks.iter().find(|t| id_uri("artist", t.artist_id).as_deref() == Some(uri));
@@ -584,12 +580,11 @@ mod tests {
 /// Spotify's radio for a song (`seed`): its playlist's uri and name ("… Radio"), and the
 /// playlist itself.
 pub async fn radio_station(session: &Session, seed: &str) -> Result<(String, String, librespot_metadata::Playlist), String> {
-    use librespot_metadata::Metadata;
     let seed_uri = SpotifyUri::from_uri(seed).map_err(|e| e.to_string())?;
     let raw = session.spclient().get_radio_for_track(&seed_uri).await.map_err(|e| format!("radio: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("radio: {e}"))?;
     let uri = v["mediaItems"][0]["uri"].as_str().filter(|u| u.starts_with("spotify:playlist:")).ok_or("Spotify has no radio for this song")?;
-    let p = librespot_metadata::Playlist::get(session, &SpotifyUri::from_uri(uri).map_err(|e| e.to_string())?).await.map_err(|e| format!("radio: {e}"))?;
+    let p = get_playlist(session, uri).await?;
     Ok((uri.to_string(), p.name().to_string(), p))
 }
 
@@ -608,15 +603,22 @@ pub async fn radio(sess: Sess, seed: &str) -> Result<(String, String, Vec<Track>
     Ok((uri, name, tracks))
 }
 
+/// A playlist as Spotify has it now, from its uri.
+async fn get_playlist(session: &Session, uri: &str) -> Result<librespot_metadata::Playlist, String> {
+    use librespot_metadata::Metadata;
+    let uri = SpotifyUri::from_uri(uri).map_err(|e| e.to_string())?;
+    librespot_metadata::Playlist::get(session, &uri).await.map_err(|e| format!("playlist: {e}"))
+}
+
+/// Popular songs an artist's overview lists.
+pub const TOP: usize = 10;
+
 /// A view id no view has, for lists fetched in the background with nothing open to show them.
 pub const NO_VIEW: u64 = u64::MAX;
 
 /// What's in a playlist as Spotify has it now, by uri: one lookup, none of the songs' metadata.
 pub async fn playlist_uris(sess: Sess, id: &str) -> Result<HashSet<String>, String> {
-    use librespot_metadata::Metadata;
-    let session = ready(sess).await?;
-    let uri = SpotifyUri::from_uri(&format!("spotify:playlist:{id}")).map_err(|e| e.to_string())?;
-    let pl = librespot_metadata::Playlist::get(&session, &uri).await.map_err(|e| format!("playlist: {e}"))?;
+    let pl = get_playlist(&ready(sess).await?, &format!("spotify:playlist:{id}")).await?;
     Ok(pl.contents.items.iter().filter_map(|it| it.id.to_uri().ok()).collect())
 }
 

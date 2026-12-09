@@ -437,42 +437,17 @@ impl App {
                 let (reply, _) = mpsc::channel();
                 self.load(vec![uri], ctl::Then::Play { from, shuffle: false, at: Some((at, !paused)) }, reply);
             }
-            Remote::Pause | Remote::Inactive => {
-                if self.want_play {
-                    self.toggle();
-                }
-            }
-            Remote::Resume => {
-                if !self.want_play {
-                    self.toggle();
-                }
-            }
+            Remote::Pause | Remote::Inactive if self.want_play => self.toggle(),
+            Remote::Resume if !self.want_play => self.toggle(),
             Remote::Seek(ms) => {
-                if self.now().is_some() {
-                    let len = self.now().map_or(0, |t| t.ms);
+                if let Some(len) = self.now().map(|t| t.ms) {
                     self.seek_to(ms.min(len.saturating_sub(1000)));
                 }
             }
-            Remote::Next => {
-                if self.now().is_some() || !self.upnext.is_empty() {
-                    self.skip_soon(1);
-                }
-            }
-            Remote::Prev => {
-                if self.now().is_some() {
-                    self.prev();
-                }
-            }
-            Remote::Volume(v) => {
-                if v != self.vol {
-                    self.set_volume(v as i32 - self.vol as i32);
-                }
-            }
-            Remote::Shuffle(on) => {
-                if on != self.shuffle {
-                    self.toggle_shuffle();
-                }
-            }
+            Remote::Next if self.now().is_some() || !self.upnext.is_empty() => self.skip_soon(1),
+            Remote::Prev if self.now().is_some() => self.prev(),
+            Remote::Volume(v) if v != self.vol => self.set_volume(v as i32 - self.vol as i32),
+            Remote::Shuffle(on) if on != self.shuffle => self.toggle_shuffle(),
             Remote::Repeat { context, track } => {
                 self.repeat = match (track, context) {
                     (Some(true), _) => Repeat::One,
@@ -489,6 +464,8 @@ impl App {
                     log::warn!("connect: queue: {e}");
                 }
             }
+            // already as asked
+            Remote::Pause | Remote::Inactive | Remote::Resume | Remote::Next | Remote::Prev | Remote::Volume(_) | Remote::Shuffle(_) => {}
         }
     }
 }

@@ -90,11 +90,11 @@ pub struct Screen;
 impl Screen {
     pub fn enter() -> Screen {
         extern "C" fn interrupted(_: libc::c_int) {
-            let s = b"\x1b[?25h\x1b[?1049l  setup stopped: run spot to pick up here\n";
-            unsafe {
-                libc::write(2, s.as_ptr().cast(), s.len());
-                libc::_exit(130);
+            // only write(2) is safe in a signal handler: no formatting
+            for s in ["\x1b[?25h\x1b[?1049l  ", super::STOPPED, "\n"] {
+                unsafe { libc::write(2, s.as_ptr().cast(), s.len()) };
             }
+            unsafe { libc::_exit(130) };
         }
         unsafe { libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t) };
         print!("\x1b[?1049h\x1b[H\x1b[2J");
@@ -298,7 +298,7 @@ impl Waiter {
                 KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.clear();
                     leave();
-                    println!("  setup stopped: run spot to pick up here");
+                    println!("  {}", super::STOPPED);
                     std::process::exit(130);
                 }
                 KeyCode::Char(c) => self.typed.push(c),
@@ -403,17 +403,6 @@ fn divert() -> Option<(i32, std::fs::File)> {
         libc::close(fds[1]);
         Some((saved, std::fs::File::from_raw_fd(fds[0])))
     }
-}
-
-/// Onto the clipboard, for pasting into a web form. True if it worked.
-pub fn copy(s: &str) -> bool {
-    use std::process::{Command, Stdio};
-    if crate::remote() {
-        return false; // it'd be the other computer's clipboard
-    }
-    let Ok(mut c) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else { return false };
-    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(s.as_bytes()).is_ok());
-    wrote && c.wait().is_ok_and(|s| s.success())
 }
 
 pub fn hex32(s: &str) -> bool {

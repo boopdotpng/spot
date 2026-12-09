@@ -19,6 +19,15 @@ pub struct Api {
 }
 
 impl Api {
+    /// Log in through the browser again, the TUI saying so while it waits.
+    async fn relogin(&self, t: &mut Tok) -> Result<librespot_oauth::OAuthToken, String> {
+        let _ = self.tx.send(Msg::Relogin(true));
+        let r = browser_login(self.oauth.clone(), &self.redirect).await;
+        let _ = self.tx.send(Msg::Relogin(false));
+        t.failed_login = r.is_err().then(Instant::now);
+        r
+    }
+
     pub async fn token(&self, force: bool) -> Result<String, String> {
         let mut t = self.tok.lock().await;
         if force || Instant::now() + Duration::from_secs(60) >= t.exp {
@@ -30,11 +39,7 @@ impl Api {
                     if t.failed_login.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
                         return Err("Spotify login expired; restart spot to log in".into());
                     }
-                    let _ = self.tx.send(Msg::Relogin(true));
-                    let r = browser_login(self.oauth.clone(), &self.redirect).await;
-                    let _ = self.tx.send(Msg::Relogin(false));
-                    t.failed_login = r.is_err().then(Instant::now);
-                    r?
+                    self.relogin(&mut t).await?
                 }
                 Err(e) => return Err(format!("token refresh: {e}")),
             };
@@ -42,11 +47,7 @@ impl Api {
             // again, once; if that's declined, keep going with what was granted
             let n = if SCOPES.iter().any(|s| !n.scopes.iter().any(|g| g == s)) && t.failed_login.is_none() {
                 log::warn!("the Web API login lacks scopes {:?} has; logging in again", n.scopes);
-                let _ = self.tx.send(Msg::Relogin(true));
-                let r = browser_login(self.oauth.clone(), &self.redirect).await;
-                let _ = self.tx.send(Msg::Relogin(false));
-                t.failed_login = r.is_err().then(Instant::now);
-                r.unwrap_or(n)
+                self.relogin(&mut t).await.unwrap_or(n)
             } else {
                 n
             };
@@ -130,14 +131,14 @@ pub fn parse_track(v: &Value) -> Option<Track> {
     }
     let artists: Vec<&str> =
         v["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
-    let id = |v: &Value| v["id"].as_str().and_then(|s| librespot_core::SpotifyId::from_base62(s).ok()).map_or(0, |i| i.id);
+    let id = |v: &Value| v["id"].as_str().map_or(0, b62_id);
     Some(Track {
         uri: uri.into(),
         name: v["name"].as_str().unwrap_or("?").into(),
         artists: artists.join(", "),
         lead: artists.first().map_or(0, |a| a.len()),
         album: v["album"]["name"].as_str().unwrap_or("").into(),
-        cover: v["album"]["images"].as_array().and_then(|i| i.first()?["url"].as_str()).map(String::from),
+        cover: first_image(&v["album"]),
         ms: v["duration_ms"].as_u64().unwrap_or(0),
         album_id: id(&v["album"]),
         artist_id: id(&v["artists"][0]),
@@ -156,17 +157,14 @@ pub fn parse_episode(v: &Value, show: Option<(&str, u128)>) -> Option<Track> {
     if !uri.starts_with("spotify:episode:") {
         return None;
     }
-    let (name, show_id) = show.unwrap_or_else(|| {
-        let id = v["show"]["id"].as_str().and_then(|s| librespot_core::SpotifyId::from_base62(s).ok());
-        (v["show"]["name"].as_str().unwrap_or(""), id.map_or(0, |i| i.id))
-    });
+    let (name, show_id) = show.unwrap_or_else(|| (v["show"]["name"].as_str().unwrap_or(""), v["show"]["id"].as_str().map_or(0, b62_id)));
     Some(Track {
         uri: uri.into(),
         name: v["name"].as_str().unwrap_or("?").into(),
         artists: name.into(),
         lead: name.len(),
         album: v["release_date"].as_str().unwrap_or("").into(),
-        cover: v["images"].as_array().and_then(|i| i.first()?["url"].as_str()).map(String::from),
+        cover: first_image(v),
         ms: v["duration_ms"].as_u64().unwrap_or(0),
         album_id: show_id,
         artist_id: 0,
@@ -180,6 +178,11 @@ pub fn parse_episode(v: &Value, show: Option<(&str, u128)>) -> Option<Track> {
 
 pub fn liked() -> Playlist {
     Playlist { id: None, name: "Liked Songs".into(), image: None, rank: 0, mine: true } // the sidebar puts a heart in its gutter
+}
+
+/// An item's first (largest) image.
+fn first_image(v: &Value) -> Option<String> {
+    v["images"].as_array().and_then(|i| i.first()?["url"].as_str()).map(String::from)
 }
 
 /// The smallest of a list of images that's still sharp in the sidebar (Spotify lists them
@@ -254,7 +257,7 @@ pub fn parse_link(ty: &str, v: &Value) -> Option<Link> {
         _ => String::new(), // an artist: only the name (Spotify's genres for them are noise)
     };
     let single = v["album_type"] == "single";
-    let image = v["images"].as_array().and_then(|i| i.first()?["url"].as_str()).map(String::from);
+    let image = first_image(v);
     Some(Link { uri: v["uri"].as_str()?.into(), name: v["name"].as_str().unwrap_or("?").into(), sub, single, image })
 }
 

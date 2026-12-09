@@ -16,7 +16,7 @@ use crate::*;
 pub type Reply = mpsc::Sender<(i32, String)>;
 
 /// A failed request: exit code and message.
-type Fail = (i32, String);
+pub(crate) type Fail = (i32, String);
 
 fn fail(e: impl Into<String>) -> Fail {
     (1, e.into())
@@ -25,6 +25,13 @@ fn fail(e: impl Into<String>) -> Fail {
 fn usage(e: &str) -> Fail {
     (2, format!("{e} (see `spot help`)"))
 }
+
+/// With nothing playing, what to do instead.
+fn nothing_playing(hint: &str) -> Fail {
+    fail(format!("nothing's playing: {hint}"))
+}
+
+const START_SOMETHING: &str = "start something with `spot play <uri>`";
 
 /// How many of the list's songs `status` shows after the queue.
 const SHOWN: usize = 5;
@@ -172,8 +179,9 @@ pub(crate) fn key_uri(key: &str) -> Option<String> {
     }
 }
 
-fn playlist_name(p: &Playlist) -> &str {
-    &p.name
+/// A fetched list to play, under the same key the TUI uses, so the sidebar marks it playing.
+fn list_queue(uri: &str, name: String, tracks: Vec<Track>) -> Queue {
+    Queue::new(uri.strip_prefix("spotify:playlist:").unwrap_or(uri).into(), name, Arc::new(tracks))
 }
 
 fn list_name(q: &Queue) -> &str {
@@ -249,7 +257,6 @@ impl App {
     /// Run a command; its output, or None when a background lookup will answer. Whatever
     /// changes something answers with the status after.
     fn command(&mut self, cmd: &str, mut args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
-        let nothing = || fail("nothing to play: start something with `spot play <uri>`");
         match cmd {
             "status" => {
                 let n = num_opt(&mut args, "-n")?.map_or(SHOWN, |n| n as usize);
@@ -267,7 +274,7 @@ impl App {
             "queue" => return self.queue_cmd(args, reply),
             "add" | "remove" => return self.save_cmd(cmd == "add", args, reply),
             "set" => self.set_cmd(&args)?,
-            "next" | "prev" if self.now().is_none() && self.upnext.is_empty() => return Err(nothing()),
+            "next" | "prev" if self.now().is_none() && self.upnext.is_empty() => return Err(nothing_playing(START_SOMETHING)),
             "next" => self.skip_soon(1),
             "prev" => self.prev(),
             "quit" => {
@@ -287,7 +294,7 @@ impl App {
         let changes = args.iter().map(|a| parse_change(a)).collect::<Result<Vec<_>, _>>()?;
         let needs_song = changes.iter().any(|c| matches!(c, Change::Seek(..) | Change::Paused(false)));
         if needs_song && self.now().is_none() {
-            return Err(fail("nothing to play: start something with `spot play <uri>`"));
+            return Err(nothing_playing(START_SOMETHING));
         }
         for c in changes {
             match c {
@@ -358,14 +365,14 @@ impl App {
             let u = link_uri(a.trim());
             match u.strip_prefix("spotify:").and_then(|r| r.split(':').next()) {
                 Some("track" | "episode" | "album" | "artist") => songs.push(u),
-                _ => dests.push(self.dest(a)?),
+                _ => dests.push(self.dest(a, on)?),
             }
         }
         if dests.is_empty() {
             return Err(usage(&format!("{verb}: where? `liked`, or one of your playlists by name or uri")));
         }
         if songs.is_empty() {
-            let Some(t) = self.now().cloned() else { return Err(fail("nothing's playing: name the songs by uri")) };
+            let Some(t) = self.now().cloned() else { return Err(nothing_playing("name the songs by uri")) };
             self.save(vec![t], dests, on, Some(reply.clone()));
         } else {
             self.load(songs, Then::Save { dests, on }, reply.clone());
@@ -375,7 +382,7 @@ impl App {
 
     /// Liked Songs, or the playlist of theirs `a` names: by uri, by name, else by part of a name
     /// that only one has (any case).
-    fn dest(&self, a: &str) -> Result<Dest, Fail> {
+    fn dest(&self, a: &str, on: bool) -> Result<Dest, Fail> {
         let (u, lower) = (link_uri(a.trim()), a.trim().to_lowercase());
         if lower == "liked" || lower == "liked songs" || (u.starts_with("spotify:") && u.ends_with(":collection")) {
             return Ok(Dest::of(&liked()));
@@ -383,7 +390,7 @@ impl App {
         let pls: Vec<&Playlist> = self.playlists.iter().filter(|p| p.id.is_some()).collect();
         let pick = |p: &Playlist| match p.mine {
             true => Ok(Dest::of(p)),
-            false => Err(fail(format!("{} isn't yours, so songs can't be added to it", p.name))),
+            false => Err(fail(format!("{} isn't yours, so songs can't be {} it", p.name, if on { "added to" } else { "removed from" }))),
         };
         if let Some(p) = pls.iter().find(|p| p.uri() == u) {
             return pick(p);
@@ -509,7 +516,7 @@ impl App {
             Then::Play { from, shuffle, at } => {
                 let tracks = parts.pop().unwrap_or_default();
                 self.start_at = at;
-                if (uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:")) && self.queue.is_some() {
+                if is_song(&uri) && self.queue.is_some() {
                     // a single song plays now, then the queue and the list carry on
                     self.queued = tracks.into_iter().next();
                     self.play_fresh();
@@ -526,20 +533,17 @@ impl App {
                         },
                         None => None,
                     };
-                    // the same key the TUI uses, so the sidebar marks it playing
-                    let key = uri.strip_prefix("spotify:playlist:").unwrap_or(&uri).into();
                     if shuffle && !self.shuffle {
                         self.shuffle = true;
                     }
-                    self.play_queue(Queue { key, name, tracks: Arc::new(tracks), order: vec![], pos: 0, sorted: vec![] }, start);
+                    self.play_queue(list_queue(&uri, name, tracks), start);
                 }
             }
             Then::Radio { plays } => {
                 if self.plays == plays && self.finished && !self.want_play {
                     let tracks = parts.pop().unwrap_or_default();
-                    let key = uri.strip_prefix("spotify:playlist:").unwrap_or(&uri).into();
                     self.flash(format!("then: {name}"));
-                    self.play_queue(Queue { key, name, tracks: Arc::new(tracks), order: vec![], pos: 0, sorted: vec![] }, None);
+                    self.play_queue(list_queue(&uri, name, tracks), None);
                 }
             }
             Then::Queue(plan) => self.set_queue(plan, parts),
@@ -596,7 +600,7 @@ impl App {
     fn library_text(&self) -> String {
         let mut out = vec![];
         for p in &self.playlists {
-            out.push(format!("{}  {}", playlist_name(p), key_uri(&p.uri()).unwrap_or_default()));
+            out.push(format!("{}  {}", p.name, key_uri(&p.uri()).unwrap_or_default()));
         }
         if out.is_empty() {
             out.push("no playlists yet (still loading?)".into());

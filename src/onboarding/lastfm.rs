@@ -1,7 +1,7 @@
 // Onboarding's Last.fm step, optional: an API account of the user's, its key and secret (checked
 // with Last.fm before they're saved), and the browser approval that gives spot a session.
 
-use super::{Cx, term::*};
+use super::{Cx, set_if_changed, term::*};
 use crate::*;
 
 const CREATE: &str = "https://www.last.fm/api/account/create";
@@ -19,9 +19,7 @@ pub fn step(cx: &Cx) -> Step<bool> {
     let (key, secret) = match creds {
         Some(_) if lastfm_connected() => {
             let keep = yes(if on { "Keep scrobbling?" } else { "Scrobble again?" }, on)?;
-            if keep != on {
-                settings::set("lastfm", &keep.to_string())?;
-            }
+            set_if_changed("lastfm", keep, on)?;
             return Ok(keep);
         }
         Some(c) => c, // keys saved, never approved
@@ -37,9 +35,7 @@ pub fn step(cx: &Cx) -> Step<bool> {
     drop(w);
     match r {
         Ok(_) => {
-            if !settings::load().0.lastfm {
-                settings::set("lastfm", "true")?;
-            }
+            set_if_changed("lastfm", true, settings::load().0.lastfm)?;
             Ok(true)
         }
         Err(e) => {
@@ -53,9 +49,7 @@ pub fn step(cx: &Cx) -> Step<bool> {
 
 /// An API account's key and secret, checked and saved.
 fn keys(cx: &Cx) -> Step<(String, String)> {
-    let mut cb = reqwest::Url::parse(&cx.redirect).map_err(|e| e.to_string())?;
-    cb.set_path("/lastfm");
-    let cb = cb.to_string();
+    let cb = lastfm_callback(&cx.redirect)?.to_string();
     let copied = if copy(&cb) { dim("  copied") } else { String::new() };
     gap();
     say(&format!(

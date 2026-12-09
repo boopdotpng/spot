@@ -178,14 +178,19 @@ impl App {
     }
 }
 
+/// Whether stdin and stdout are a terminal, which the TUI and setup need.
+pub(crate) fn tty() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 /// Plain `spot` starts the player if necessary and then attaches. Until spot is set up, it's
 /// onboarding first, in this terminal.
 pub fn launch() -> i32 {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        eprintln!("spot: the TUI needs a terminal; use `spot start` for background playback");
+    if !tty() {
+        eprintln!("spot: the TUI needs a terminal; `spot start` plays in the background");
         return 2;
     }
-    if UnixStream::connect(sock_path()).is_err() {
+    if !running() {
         let handoff = if onboarding::set_up() { None } else {
             match onboarding::first_run() {
                 Ok(h) => h,
@@ -214,18 +219,11 @@ impl Drop for Restore {
     }
 }
 
-pub fn client() -> i32 {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        eprintln!("spot: attach needs a terminal");
-        return 2;
-    }
-    let conn = match UnixStream::connect(sock_path()) {
+/// Attach this terminal (launch has checked it is one) to the running player.
+fn client() -> i32 {
+    let conn = match cli::connect() {
         Ok(conn) => conn,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
-            eprintln!("spot isn't running; use `spot` or `spot start` first");
-            return 3;
-        }
-        Err(e) => { eprintln!("spot: {e}"); return 1; }
+        Err(code) => return code,
     };
     match attach(conn) {
         Ok(note) => {
@@ -236,29 +234,29 @@ pub fn client() -> i32 {
     }
 }
 
-fn attach(mut conn: UnixStream) -> Result<Option<String>, String> {
+fn attach(mut conn: UnixStream) -> io::Result<Option<String>> {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
     probe_terminal();
     let mut restore = Restore { kitty: false };
-    io::stdout().write_all(b"\x1b[?1049h\x1b[?25l").and_then(|_| io::stdout().flush()).map_err(|e| e.to_string())?;
+    io::stdout().write_all(b"\x1b[?1049h\x1b[?25l").and_then(|_| io::stdout().flush())?;
     let [protocol, cell] = art::query_terminal();
     restore.kitty = protocol == "kitty";
-    let (w, h) = ratatui::crossterm::terminal::size().map_err(|e| e.to_string())?;
-    writeln!(conn, "attach\t1\t{w}\t{h}\t{}\t{}\t{protocol}\t{cell}", u8::from(LIGHT.load(Relaxed)), BG.load(Relaxed)).map_err(|e| e.to_string())?;
-    let mut output = BufReader::new(conn.try_clone().map_err(|e| e.to_string())?);
+    let (w, h) = ratatui::crossterm::terminal::size()?;
+    writeln!(conn, "attach\t1\t{w}\t{h}\t{}\t{}\t{protocol}\t{cell}", u8::from(LIGHT.load(Relaxed)), BG.load(Relaxed))?;
+    let mut output = BufReader::new(conn.try_clone()?);
     let mut reply = String::new();
-    output.read_line(&mut reply).map_err(|e| e.to_string())?;
+    output.read_line(&mut reply)?;
     if reply.trim() != "0" {
         reply.clear();
-        output.read_line(&mut reply).map_err(|e| e.to_string())?;
-        return Err(if reply.is_empty() { "player doesn't support attach; restart it after upgrading".into() } else { reply.trim().into() });
+        output.read_line(&mut reply)?;
+        return Err(io::Error::other(if reply.is_empty() { "player doesn't support attach; restart it after upgrading" } else { reply.trim() }));
     }
     let _ = conn.set_read_timeout(None);
-    ratatui::crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    ratatui::crossterm::terminal::enable_raw_mode()?;
     if std::env::var_os("SPOT_THEME").is_none() {
-        io::stdout().write_all(b"\x1b[?2031h\x1b[?996n").map_err(|e| e.to_string())?;
+        io::stdout().write_all(b"\x1b[?2031h\x1b[?996n")?;
     }
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    io::stdout().flush()?;
     let input = Arc::new(Mutex::new(conn));
     let keys = input.clone();
     std::thread::spawn(move || {
@@ -286,9 +284,9 @@ fn attach(mut conn: UnixStream) -> Result<Option<String>, String> {
     let mut stdout = io::stdout().lock();
     let mut tail = Vec::new();  // the end of the output, where a farewell would be
     loop {
-        let n = output.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = output.read(&mut buf)?;
         if n == 0 { break; }
-        stdout.write_all(&buf[..n]).and_then(|_| stdout.flush()).map_err(|e| e.to_string())?;
+        stdout.write_all(&buf[..n]).and_then(|_| stdout.flush())?;
         tail.extend_from_slice(&buf[..n]);
         tail.drain(..tail.len().saturating_sub(256));
     }

@@ -57,6 +57,11 @@ pub fn image_url(images: &[librespot_protocol::metadata::Image]) -> Option<Strin
 }
 
 /// spotify:<kind>:<base62> for a stored SpotifyId (0 = unknown).
+/// A base62 id (a uri's last part) as the number Track keeps; 0 when it isn't one.
+pub fn b62_id(s: &str) -> u128 {
+    librespot_core::SpotifyId::from_base62(s).map_or(0, |i| i.id)
+}
+
 pub fn id_uri(kind: &str, id: u128) -> Option<String> {
     if id == 0 {
         return None;

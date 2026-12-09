@@ -13,6 +13,17 @@ pub fn remote() -> bool {
     ["SPOT_NO_BROWSER", "SSH_CONNECTION", "SSH_TTY"].iter().any(|v| std::env::var_os(v).is_some())
 }
 
+/// Onto the clipboard (a login's web form, `y`'s link). True if it worked.
+pub fn copy(s: &str) -> bool {
+    use std::{io::Write, process::{Command, Stdio}};
+    if remote() {
+        return false; // it'd be the other computer's clipboard
+    }
+    let Ok(mut c) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else { return false };
+    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(s.as_bytes()).is_ok());
+    wrote && c.wait().is_ok_and(|s| s.success())
+}
+
 /// Open a page in the browser, unless it's on another computer: false if it didn't.
 pub fn browse(url: &str) -> bool {
     !remote() && open::that(url).is_ok()

@@ -53,7 +53,7 @@ fn short(id: &str) -> String {
 /// Logged in to the user's app (the Web API) and approved for audio. Err("change app") goes back
 /// to step 1.
 pub fn login(cx: &mut Cx, id: &str, new_app: bool) -> Step<()> {
-    let refresh = cache_dir().join("refresh_token");
+    let refresh = refresh_path();
     let has_login = refresh.exists() && !new_app;
     let has_audio = cx.cache.credentials().is_some();
     if has_login && has_audio && !cx.again {

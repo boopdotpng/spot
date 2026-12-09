@@ -21,6 +21,11 @@ pub fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config")
 }
 
+/// The Web API's refresh token, from the browser login.
+pub fn refresh_path() -> PathBuf {
+    cache_dir().join("refresh_token")
+}
+
 pub fn tracks_path(key: &str) -> PathBuf {
     cache_dir().join("lists").join(key)
 }
@@ -131,17 +136,14 @@ pub fn read_recent() -> (Vec<Link>, HashMap<String, Link>) {
 }
 
 pub fn save_recent(links: &[Link], albums: &HashMap<String, Link>) {
-    use std::fmt::Write;
-    let mut s = String::new();
-    for l in links {
-        let _ = write!(s, "{}", link_line(l));
-        if let Some(a) = albums.get(&l.uri) {
+    let line = |l: &Link| match albums.get(&l.uri) {
+        Some(a) => {
             let by = a.sub.strip_prefix("Album · ").unwrap_or(&a.sub);
-            let _ = write!(s, "\t{}\t{}\t{}", a.uri, clean(&a.name), clean(by));
+            format!("{}\t{}\t{}\t{}\n", link_line(l), a.uri, clean(&a.name), clean(by))
         }
-        s.push('\n');
-    }
-    write_atomic(&recent_path(), &s);
+        None => format!("{}\n", link_line(l)),
+    };
+    write_atomic(&recent_path(), &links.iter().map(line).collect::<String>());
 }
 
 /// Where each episode was left (ms, or HEARD), one `uri, ms` per line. Not a cache: `spot clean` keeps it.
@@ -177,12 +179,7 @@ pub fn read_links(path: &std::path::Path) -> Vec<Link> {
 }
 
 pub fn save_links(path: &std::path::Path, links: &[Link]) {
-    use std::fmt::Write;
-    let mut s = String::new();
-    for l in links {
-        let _ = writeln!(s, "{}", link_line(l));
-    }
-    write_atomic(path, &s);
+    write_atomic(path, &links.iter().map(|l| format!("{}\n", link_line(l))).collect::<String>());
 }
 
 pub fn last_path() -> PathBuf {
@@ -341,13 +338,10 @@ pub fn pin_order(pls: &mut [Playlist], pinned: &[String]) {
 }
 
 pub fn save_playlists(pls: &[Playlist]) {
-    use std::fmt::Write;
-    let mut s = String::new();
-    for p in pls {
-        if let Some(id) = &p.id {
-            let _ = writeln!(s, "{id}\t{}\t{}\t{}", clean(&p.name), p.image.as_deref().unwrap_or(""), u8::from(p.mine));
-        }
-    }
+    let s: String = pls
+        .iter()
+        .filter_map(|p| Some(format!("{}\t{}\t{}\t{}\n", p.id.as_ref()?, clean(&p.name), p.image.as_deref().unwrap_or(""), u8::from(p.mine))))
+        .collect();
     write_atomic(&cache_dir().join("playlists"), &s);
 }
 
@@ -456,7 +450,7 @@ pub fn prune_art() {
 /// `spot clean`: drop everything that's only a cache, with the player stopped so nothing holds
 /// on to what's gone.
 pub fn clean_cache() -> i32 {
-    if std::os::unix::net::UnixStream::connect(sock_path()).is_ok() {
+    if running() {
         eprintln!("spot: the player is running; `spot quit` first");
         return 1;
     }
@@ -477,6 +471,11 @@ pub fn clean_cache() -> i32 {
 /// The running player's control socket (ctl.rs).
 pub fn sock_path() -> PathBuf {
     cache_dir().join("sock")
+}
+
+/// Whether a player answers on the socket.
+pub fn running() -> bool {
+    std::os::unix::net::UnixStream::connect(sock_path()).is_ok()
 }
 
 #[cfg(test)]
