@@ -1,5 +1,5 @@
 // What the ⌥Space launcher (mac/Launcher.swift) asks the player, over the same socket as the
-// command line: `spot launcher status | lists | search <words> | songs <uri> | song <uri> | radio <uri> [cover] | play <uri> | queue <uri> | has <uri>`. Every answer is
+// command line: `spot launcher status | lists | search <words> | songs <uri> | song <uri> | radio <uri> [cover] | play <uri> | from <list> <song> | queue <uri> | has <uri>`. Every answer is
 // tab-separated rows, for a program rather than a person, so it isn't in `spot help`.
 //
 // A result row: uri, name, subtitle, cover url, ms (0 for what isn't a song), explicit (1 or
@@ -86,7 +86,7 @@ fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>) -> Vec<String> {
 
 impl App {
     pub fn launcher_cmd(&mut self, args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
-        let usage = || (2, "launcher: status, lists, search <words>, songs <uri>, song <uri>, radio <uri> [cover], play <uri>, queue <uri> or has <uri>".to_string());
+        let usage = || (2, "launcher: status, lists, search <words>, songs <uri>, song <uri>, radio <uri> [cover], play <uri>, from <list> <song>, queue <uri> or has <uri>".to_string());
         let (sub, rest) = args.split_first().ok_or_else(usage)?;
         match sub.as_str() {
             // playing (1 or empty), name, artists, uri, cover url, position ms, length ms,
@@ -129,7 +129,13 @@ impl App {
             "play" => {
                 let [uri] = &rest[..] else { return Err(usage()) };
                 let shuffle = uri == "liked" || self.playlists.iter().any(|p| p.uri() == *uri);
-                self.load(vec![uri.clone()], Then::Play { from: None, shuffle, at: None }, reply.clone());
+                self.load(vec![uri.clone()], Then::Play { from: None, shuffle, at: None, sorted: false }, reply.clone());
+                Ok(None)
+            }
+            // ⏎ on a song inside a list: the list from that song on, in the order → listed it
+            "from" => {
+                let [list, song] = &rest[..] else { return Err(usage()) };
+                self.load(vec![list.clone()], Then::Play { from: Some(song.clone()), shuffle: false, at: None, sorted: true }, reply.clone());
                 Ok(None)
             }
             // ⌘⏎: after what's queued
@@ -253,8 +259,10 @@ impl App {
 
     /// An album or playlist's songs, for → in the launcher; an artist's page: their popular
     /// songs, then their albums and singles (each opens with → again).
+    /// Liked Songs and their playlists come in the order the TUI sorts them (`v`).
     fn songs(&mut self, uri: String, reply: &Reply) {
         let (api, sess, reply, liked) = (self.api.clone(), self.sess.subscribe(), reply.clone(), self.liked.clone());
+        let sort = if self.is_dated(&uri) { self.sort } else { Sort::List };
         self.rt.spawn(async move {
             let song = |t: &Track, sub: &str, section: &str, n: &str| {
                 tsv_row(&[&t.uri, &t.name, sub, t.cover.as_deref().unwrap_or(""), &t.ms.to_string(), if t.explicit { "1" } else { "" }, section, n])
@@ -282,7 +290,9 @@ impl App {
                 Err(e) => (1, e),
                 Ok((_, t)) => {
                     let row = |t: &Track| song(t, &t.artists, "", &if album && t.number > 0 { t.number.to_string() } else { String::new() });
-                    (0, mark_liked(t.iter().map(row).collect(), &liked).join("\n"))
+                    let order = sort.order(&t);
+                    let rows: Vec<String> = if order.is_empty() { t.iter().map(row).collect() } else { order.iter().map(|&i| row(&t[i])).collect() };
+                    (0, mark_liked(rows, &liked).join("\n"))
                 }
             });
         });

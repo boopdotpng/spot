@@ -809,7 +809,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         let uri = results[picked].uri
         // a song inside an album or playlist plays it from there on; an artist's, on its own
         let from = inside.map(\.parent).flatMap { $0.list && !queue && results[picked].isTrack ? $0.uri : nil }
-        let args = queue ? ["launcher", "queue", uri] : from.map { ["play", $0, "--from", uri] } ?? ["launcher", "play", uri]
+        let args = queue ? ["launcher", "queue", uri] : from.map { ["launcher", "from", $0, uri] } ?? ["launcher", "play", uri]
         ask(args) { code, text in
             if code == 0 {
                 self.hide()

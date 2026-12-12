@@ -435,7 +435,7 @@ impl App {
                 };
                 log::info!("connect: play {uri} from {from:?} at {at}ms");
                 let (reply, _) = mpsc::channel();
-                self.load(vec![uri], ctl::Then::Play { from, shuffle: false, at: Some((at, !paused)) }, reply);
+                self.load(vec![uri], ctl::Then::Play { from, shuffle: false, at: Some((at, !paused)), sorted: false }, reply);
             }
             Remote::Pause | Remote::Inactive if self.want_play => self.toggle(),
             Remote::Resume if !self.want_play => self.toggle(),

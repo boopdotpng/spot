@@ -392,7 +392,14 @@ impl App {
     /// The open list is a playlist (or Liked Songs): its songs have dates added, and it sorts.
     pub fn dated(&self) -> bool {
         let v = &self.view;
-        v.kind == Kind::Tracks && (v.key == "liked" || self.playlists.iter().any(|p| p.id.as_deref() == Some(v.key.as_str())))
+        v.kind == Kind::Tracks && self.is_dated(&v.key)
+    }
+
+    /// Whether `key` (`liked`, a playlist's id or uri) is Liked Songs or one of their playlists,
+    /// which `sort` orders.
+    pub fn is_dated(&self, key: &str) -> bool {
+        let id = key.strip_prefix("spotify:playlist:").unwrap_or(key);
+        id == "liked" || self.playlists.iter().any(|p| p.id.as_deref() == Some(id))
     }
 
     /// Recompute the sorted order and the ctrl+f matches; call when the query, the sort or the

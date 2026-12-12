@@ -41,7 +41,9 @@ pub enum Then {
     /// `shuffle`: turn shuffle on and start the list at a random song (the launcher's playlists)
     /// `at`: where the song starts (ms) and whether it plays, for a Connect play; a `from` that
     /// isn't in the list then starts it from the top, rather than failing
-    Play { from: Option<String>, shuffle: bool, at: Option<(u64, bool)> },
+    /// `sorted`: Liked Songs or a playlist plays in the order the TUI sorts it (`v`), as the
+    /// launcher lists it
+    Play { from: Option<String>, shuffle: bool, at: Option<(u64, bool)>, sorted: bool },
     /// autoplay's radio, once the list ran out: it plays only if nothing has started since
     /// (`plays` is the play number then)
     Radio { plays: u64 },
@@ -268,7 +270,7 @@ impl App {
             "play" => {
                 let from = opt(&mut args, "--from")?.map(|f| link_uri(&f));
                 let [uri] = &args[..] else { return Err(usage("play: one uri (--from <song uri> starts a list at that song)")) };
-                self.load(vec![uri.clone()], Then::Play { from, shuffle: false, at: None }, reply.clone());
+                self.load(vec![uri.clone()], Then::Play { from, shuffle: false, at: None, sorted: false }, reply.clone());
                 return Ok(None);
             }
             "queue" => return self.queue_cmd(args, reply),
@@ -466,7 +468,7 @@ impl App {
     /// <uri>` would. Nobody waits on the answer.
     pub fn play_uri(&mut self, uri: String) {
         let (reply, _) = mpsc::channel();
-        self.load(vec![uri], Then::Play { from: None, shuffle: false, at: None }, reply);
+        self.load(vec![uri], Then::Play { from: None, shuffle: false, at: None, sorted: false }, reply);
     }
 
     /// Autoplay: fetch the radio for `seed` (the song that just ended the list) in the
@@ -513,7 +515,7 @@ impl App {
     pub fn on_loaded(&mut self, reply: Reply, then: Then, list: List) {
         let List { uri, name, mut parts } = list;
         match then {
-            Then::Play { from, shuffle, at } => {
+            Then::Play { from, shuffle, at, sorted } => {
                 let tracks = parts.pop().unwrap_or_default();
                 self.start_at = at;
                 if is_song(&uri) && self.queue.is_some() {
@@ -536,7 +538,8 @@ impl App {
                     if shuffle && !self.shuffle {
                         self.shuffle = true;
                     }
-                    self.play_queue(list_queue(&uri, name, tracks), start);
+                    let order = if sorted && self.is_dated(&uri) { self.sort.order(&tracks) } else { vec![] };
+                    self.play_queue(Queue { sorted: order, ..list_queue(&uri, name, tracks) }, start);
                 }
             }
             Then::Radio { plays } => {
