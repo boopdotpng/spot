@@ -278,7 +278,11 @@ pub enum Msg {
     Ctl(Vec<String>, ctl::Reply), // a `spot <command>` request
     Loaded(ctl::Reply, ctl::Then, ctl::List), // what a `spot play` / `spot queue` named, fetched
     Watch(ctl::Watcher),
-    Art(String, Option<ratatui_image::protocol::Protocol>), // a cover's url, and it drawn for the terminal
+    Art(art::Key, Option<ratatui_image::protocol::Protocol>), // a cover, drawn for the terminal at a size
+    Cover(String, Arc<scenes::Cover>, [canvas::Rgb; 5]), // the playing song's cover (its url) as pixels, and its colors
+    Lyrics(String, Arc<lyrics::Lyrics>), // a song's words
+    Mouse(Mouse),
+    Focused(bool), // the terminal got or lost the keyboard
     Saved(Saved), // songs went into (or out of) Liked Songs and playlists
     Has { key: String, uri: String, has: bool }, // whether a list (`liked`, a playlist id) has a song, as Spotify says
     LikedSongs(Arc<Vec<Track>>), // Liked Songs, refreshed in the background

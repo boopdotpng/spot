@@ -396,7 +396,7 @@ pub fn save_last(q: &Queue, pos_ms: u64, shuffle: bool, repeat: Repeat) {
 
 /// What the cache keeps that can go (songs, lists and covers; never the login, the resume point
 /// or unsent scrobbles).
-const CLEARABLE: [&str; 7] = ["audio", "lists", "releases", "artists", "playlists", "shows", "art"];
+const CLEARABLE: [&str; 8] = ["audio", "lists", "releases", "artists", "playlists", "shows", "art", "lyrics"];
 
 /// Bytes a file or directory takes on disk.
 pub fn disk_size(p: &std::path::Path) -> u64 {

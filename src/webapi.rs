@@ -21,6 +21,9 @@ pub struct Api {
 impl Api {
     /// Log in through the browser again, the TUI saying so while it waits.
     async fn relogin(&self, t: &mut Tok) -> Result<librespot_oauth::OAuthToken, String> {
+        if demo::on() {
+            return std::future::pending().await;
+        }
         let _ = self.tx.send(Msg::Relogin(true));
         let r = browser_login(self.oauth.clone(), &self.redirect).await;
         let _ = self.tx.send(Msg::Relogin(false));

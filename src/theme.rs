@@ -2,6 +2,7 @@
 
 use crate::*;
 
+#[derive(Clone, Copy)]
 /// One palette per theme family and light/dark; ANSI fallback without truecolor.
 pub struct Theme {
     pub accent: Color,  // focus, playing
@@ -59,13 +60,6 @@ pub fn hex_rgb(h: u32) -> Color {
     Color::Rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
 }
 
-/// Background for the sidebar and player bar: the terminal's own background nudged a few percent
-/// toward the theme's text color. None without truecolor or a known background (no tint then).
-pub fn panel(th: &Theme) -> Option<u32> {
-    let light = LIGHT.load(std::sync::atomic::Ordering::Relaxed);
-    Some(mix(bg_hex()?, rgb_hex(th.text)?, if light { 0.045 } else { 0.06 }))
-}
-
 /// OSC 11 reply body, `11;rgb:RRRR/GGGG/BBBB` (1-4 hex digits per channel), as 0xRRGGBB.
 pub fn parse_bg_reply(body: &[u8]) -> Option<u32> {
     let rest = std::str::from_utf8(body).ok()?.strip_prefix("11;rgb:")?;
@@ -82,7 +76,9 @@ pub fn parse_bg_reply(body: &[u8]) -> Option<u32> {
 
 /// Current light/dark mode; flipped live when the terminal reports a color scheme change.
 pub static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Index into families(), cycled with ctrl+t and remembered in the cache dir.
+/// The attached terminal does 24-bit color.
+pub static TRUECOLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 0 for the cover's own colors, else an index into families() plus one; cycled with ctrl+t and remembered in the cache dir.
 pub static FAMILY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Theme families as (name, dark, light). Each palette is
@@ -147,14 +143,54 @@ pub fn families() -> &'static [Family] {
     LIVE.get_or_init(|| merged(vec![]))
 }
 
-pub fn theme() -> &'static Theme {
+/// The colors to draw in: the playing cover's, as the last frame's `light` had them, or the
+/// chosen family's.
+pub fn theme(light: &light::Light) -> Theme {
     use std::sync::atomic::Ordering::Relaxed;
-    static T: std::sync::OnceLock<Vec<Theme>> = std::sync::OnceLock::new();
-    let t = T.get_or_init(|| {
-        let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"));
-        families().iter().flat_map(|(_, dark, light)| [palette(truecolor.then_some(dark), false), palette(truecolor.then_some(light), true)]).collect()
-    });
-    &t[FAMILY.load(Relaxed) * 2 + LIGHT.load(Relaxed) as usize]
+    let day = LIGHT.load(Relaxed);
+    if !TRUECOLOR.load(Relaxed) {
+        return palette(None, day);
+    }
+    match FAMILY.load(Relaxed) {
+        0 => from_cover(&light.palette()),
+        i => {
+            let (_, dark, light) = &families()[(i - 1).min(families().len() - 1)];
+            palette(Some(if day { light } else { dark }), day)
+        }
+    }
+}
+
+/// The interface's colors from a cover's.
+fn from_cover(p: &scenes::Palette) -> Theme {
+    use canvas::blend;
+    let c = |c: canvas::Rgb| {
+        let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        Color::Rgb(r, g, b)
+    };
+    let (accent, ground, ink) = (p.lights[0], p.ground, p.ink);
+    let (pink, err) = if p.light { ([0.76, 0.20, 0.42], [0.74, 0.18, 0.14]) } else { ([0.97, 0.52, 0.66], [0.95, 0.45, 0.40]) };
+    Theme {
+        accent: c(accent),
+        accent2: c(p.lights[1]),
+        deep: c(blend(ground, accent, 0.12)),
+        hl: c(blend(ground, accent, 0.26)),
+        text: c(ink),
+        sub: c(blend(ground, ink, 0.66)),
+        dim: c(blend(ground, ink, 0.42)),
+        gold: c(p.lights[2]),
+        pink: c(pink),
+        err: c(err),
+    }
+}
+
+/// The lights for the canvas: the cover's, or the chosen family's, so everything's of a piece.
+pub fn lights(light: &light::Light, th: &Theme) -> scenes::Palette {
+    let p = light.palette();
+    if FAMILY.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return p;
+    }
+    let c = |c: Color| rgb_hex(c).map_or(p.ink, canvas::rgb);
+    scenes::Palette { lights: [th.accent, th.accent2, th.gold, th.pink, th.sub].map(c), ink: c(th.text), ..p }
 }
 
 pub fn palette(hex: Option<&[u32; 10]>, light: bool) -> Theme {
@@ -199,12 +235,25 @@ pub fn palette(hex: Option<&[u32; 10]>, light: bool) -> Theme {
     }
 }
 
-/// Switch to the next theme family and remember it.
+const COVER: &str = "cover";
+
+fn look_name(i: usize) -> &'static str {
+    if i == 0 { COVER } else { &families()[i - 1].0 }
+}
+
+/// Switch to the next theme (the cover's colors, then each family) and remember it.
 pub fn cycle_family() -> &'static str {
-    let all = families();
     use std::sync::atomic::Ordering::Relaxed;
-    let i = (FAMILY.load(Relaxed) + 1) % all.len();
+    let i = (FAMILY.load(Relaxed) + 1) % (families().len() + 1);
     FAMILY.store(i, Relaxed);
-    let _ = fs::write(cache_dir().join("theme"), &all[i].0);
-    &all[i].0
+    let _ = fs::write(cache_dir().join("look"), look_name(i));
+    look_name(i)
+}
+
+/// The theme picked last time, else the cover's colors. (`look`, not the older `theme` file: there
+/// were no cover colors to pick then, so what it says isn't a choice against them.)
+pub fn remembered_look() {
+    let name = fs::read_to_string(cache_dir().join("look")).unwrap_or_default();
+    let i = (0..=families().len()).find(|&i| look_name(i) == name.trim()).unwrap_or(0);
+    FAMILY.store(i, std::sync::atomic::Ordering::Relaxed);
 }

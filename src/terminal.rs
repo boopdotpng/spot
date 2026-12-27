@@ -11,7 +11,9 @@ use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, la
 use ratatui_image::picker::Picker;
 use crate::*;
 
-type Screen = Terminal<CrosstermBackend<UnixStream>>;
+/// Buffered: a frame is thousands of small writes, and each would be a system call.
+type Out = io::BufWriter<UnixStream>;
+type Screen = Terminal<CrosstermBackend<Out>>;
 
 /// The player's last words before it closes a terminal: an OSC (which terminals ignore) carrying
 /// what the client prints once the terminal is restored.
@@ -24,19 +26,13 @@ pub struct Attachment {
     light: bool,
     bg: u32,
     picker: Picker,
+    caps: String,
 }
 
 pub struct Display {
     id: u64,
     screen: Screen,
     conn: UnixStream,
-    picker: Picker,
-}
-
-impl Display {
-    pub fn picker(&self) -> Picker {
-        self.picker.clone()
-    }
 }
 
 impl Drop for Display {
@@ -59,14 +55,15 @@ fn area(w: u16, h: u16) -> Rect {
 /// the real terminal where the cursor is, and the background player has no terminal to ask.
 fn screen(mut out: UnixStream, area: Rect) -> io::Result<Screen> {
     out.write_all(b"\x1b[H\x1b[2J")?;
-    Terminal::with_options(CrosstermBackend::new(out), TerminalOptions { viewport: Viewport::Fixed(area) })
+    Terminal::with_options(CrosstermBackend::new(io::BufWriter::with_capacity(64 * 1024, out)), TerminalOptions { viewport: Viewport::Fixed(area) })
 }
 
 /// Called by the socket thread after the text handshake. Upstream frames are K + length +
 /// raw input, or R + width + height (all integers big endian). Downstream is terminal output.
 pub fn serve(mut conn: UnixStream, args: &[String], tx: mpsc::Sender<Msg>) {
     let parsed = || -> Option<_> {
-        if args.len() != 8 || args[1] != "1" { return None; }
+        // older clients send no caps
+        if !matches!(args.len(), 8 | 9) || args[1] != "1" { return None; }
         Some((area(args[2].parse().ok()?, args[3].parse().ok()?), args[4] == "1", args[5].parse().ok()?))
     };
     let Some((area, light, bg)) = parsed() else {
@@ -79,7 +76,7 @@ pub fn serve(mut conn: UnixStream, args: &[String], tx: mpsc::Sender<Msg>) {
     let _ = out.set_write_timeout(Some(Duration::from_millis(200)));
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Relaxed);
-    if tx.send(Msg::Attach(Attachment { id, out, area, light, bg, picker })).is_err() { return; }
+    if tx.send(Msg::Attach(Attachment { id, out, area, light, bg, picker, caps: args.get(8).cloned().unwrap_or_default() })).is_err() { return; }
     while let Ok(event) = read_event(&mut conn) {
         if tx.send(Msg::Terminal { id, event }).is_err() { return; }
     }
@@ -118,7 +115,14 @@ impl App {
             Ok(screen) => {
                 LIGHT.store(a.light, Relaxed);
                 BG.store(a.bg, Relaxed);
-                self.terminal = Some(Display { id: a.id, screen, conn, picker: a.picker });
+                let has = |cap: &str| a.caps.split(',').any(|c| c == cap);
+                TRUECOLOR.store(has("truecolor"), Relaxed);
+                self.art = art::Art::new(a.picker);
+                self.light = Default::default();
+                self.light.ear = Some(tap::Ear::default());
+                self.light.blocks = if has("octants") { canvas::Blocks::Octants } else { canvas::Blocks::Halves };
+                self.light.glow.able = self.art.kitty() && has("truecolor") && a.bg != NO_BG;
+                self.terminal = Some(Display { id: a.id, screen, conn });
             }
             Err(e) => {
                 let _ = conn.shutdown(Shutdown::Both);
@@ -130,6 +134,11 @@ impl App {
     pub fn detach_terminal(&mut self) {
         self.terminal = None;
         self.art = Default::default();
+        if let Some(s) = &mut self.light.shape {
+            s.save();
+        }
+        self.light = Default::default();
+        self.hits.clear();
     }
 
     /// Detach, leaving `note` printed in that terminal.
@@ -154,7 +163,11 @@ impl App {
             Event::Resize(area) => {
                 let Some(t) = &mut self.terminal else { return };
                 match t.conn.try_clone().and_then(|out| screen(out, area)) {
-                    Ok(screen) => t.screen = screen,
+                    Ok(screen) => {
+                        t.screen = screen;
+                        self.art.again();
+                        self.light.glow.again();
+                    }
                     Err(_) => self.detach_terminal(),
                 }
             }
@@ -169,11 +182,29 @@ impl App {
     }
 
     pub fn draw_terminal(&mut self) {
-        self.sync_art();
         let Some(mut t) = self.terminal.take() else { return };
-        match t.screen.draw(|f| draw(f, self)) {
-            Ok(_) => self.terminal = Some(t),
-            Err(e) => log::debug!("terminal detached: {e}"),
+        self.light_up();
+        self.hits.clear();
+        let start = Instant::now();
+        // shown whole (synchronized output), where the terminal can: no tearing part way through
+        let drawn = t.screen.backend_mut().write_all(b"\x1b[?2026h").and_then(|_| {
+            let screen = t.screen.draw(|f| draw(f, self))?.area;
+            let p = lights(&self.light, &theme(&self.light));
+            let (turning, out) = (self.light.turning(), t.screen.backend_mut());
+            self.light.glow.send(out, &p, screen, turning)?;
+            out.write_all(b"\x1b[?2026l").and_then(|_| io::Write::flush(out))
+        });
+        // smoothed, so one slow frame doesn't show
+        self.light.cost = (self.light.cost * 7 + start.elapsed()) / 8;
+        match drawn {
+            Ok(_) => {
+                self.terminal = Some(t);
+                self.sync_art();
+            }
+            Err(e) => {
+                log::debug!("terminal detached: {e}");
+                self.detach_terminal();
+            }
         }
     }
 }
@@ -213,7 +244,7 @@ impl Drop for Restore {
         if self.kitty {
             let _ = io::stdout().write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
         }
-        let _ = io::stdout().write_all(b"\x1b[?2031l\x1b[?25h\x1b[?1049l");
+        let _ = io::stdout().write_all(b"\x1b[?1006l\x1b[?1002l\x1b[?1004l\x1b[?2031l\x1b[?2026l\x1b[?25h\x1b[?1049l");
         let _ = io::stdout().flush();
         let _ = ratatui::crossterm::terminal::disable_raw_mode();
     }
@@ -234,6 +265,23 @@ fn client() -> i32 {
     }
 }
 
+/// What this terminal can show beyond the basics. The player can't look: it may have been started
+/// from somewhere else entirely (the launcher, a script).
+fn caps() -> String {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    let mut caps = vec![];
+    if ["truecolor", "24bit"].iter().any(|v| var("COLORTERM").contains(v)) {
+        caps.push("truecolor");
+    }
+    // these draw octants themselves, whatever the font has; inside tmux the outer one still does
+    let (program, term) = (var("TERM_PROGRAM"), var("TERM"));
+    let draws = ["ghostty", "kitty", "wezterm"].iter().any(|t| program.to_lowercase().contains(t) || term.contains(t)) || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some() || std::env::var_os("KITTY_WINDOW_ID").is_some();
+    if draws && std::env::var("SPOT_BLOCKS").as_deref() != Ok("half") {
+        caps.push("octants");
+    }
+    caps.join(",")
+}
+
 fn attach(mut conn: UnixStream) -> io::Result<Option<String>> {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
     probe_terminal();
@@ -242,7 +290,7 @@ fn attach(mut conn: UnixStream) -> io::Result<Option<String>> {
     let [protocol, cell] = art::query_terminal();
     restore.kitty = protocol == "kitty";
     let (w, h) = ratatui::crossterm::terminal::size()?;
-    writeln!(conn, "attach\t1\t{w}\t{h}\t{}\t{}\t{protocol}\t{cell}", u8::from(LIGHT.load(Relaxed)), BG.load(Relaxed))?;
+    writeln!(conn, "attach\t1\t{w}\t{h}\t{}\t{}\t{protocol}\t{cell}\t{}", u8::from(LIGHT.load(Relaxed)), BG.load(Relaxed), caps())?;
     let mut output = BufReader::new(conn.try_clone()?);
     let mut reply = String::new();
     output.read_line(&mut reply)?;
@@ -253,6 +301,8 @@ fn attach(mut conn: UnixStream) -> io::Result<Option<String>> {
     }
     let _ = conn.set_read_timeout(None);
     ratatui::crossterm::terminal::enable_raw_mode()?;
+    // the mouse (clicks, drags, the wheel), and whether this terminal has the keyboard
+    io::stdout().write_all(b"\x1b[?1002h\x1b[?1006h\x1b[?1004h")?;
     if std::env::var_os("SPOT_THEME").is_none() {
         io::stdout().write_all(b"\x1b[?2031h\x1b[?996n")?;
     }
@@ -330,8 +380,9 @@ mod tests {
             });
             let Msg::Attach(a) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("expected attach") };
             let conn = a.out.try_clone().unwrap();
-            let mut display = Display { id: a.id, screen: screen(a.out, a.area).unwrap(), conn, picker: a.picker };
+            let mut display = Display { id: a.id, screen: screen(a.out, a.area).unwrap(), conn };
             display.screen.draw(|f| f.render_widget(Paragraph::new("attached"), f.area())).unwrap();
+            io::Write::flush(display.screen.backend_mut()).unwrap();
             let mut bytes = [0; 4096];
             let n = client.read(&mut bytes).unwrap();
             assert!(String::from_utf8_lossy(&bytes[..n]).contains("attached"));

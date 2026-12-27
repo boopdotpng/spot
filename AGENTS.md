@@ -38,7 +38,11 @@ To update, `git pull` and run `./install.sh` again. It restarts a running player
   player.
 - To check the TUI without a terminal of your own, run it in tmux
   (`tmux new-session -d -x 140 -y 40 target/debug/spot`), drive it with `tmux send-keys` and read
-  it with `tmux capture-pane -p`. Inside tmux the cover is drawn in half blocks.
+  it with `tmux capture-pane -p`. Inside tmux the cover is drawn in half blocks: to see what a real
+  terminal shows, open one and `screencapture -l` its window.
+- To work on the TUI without a login, sound, or stopping a real player: `dev/demo.sh start`, then
+  `dev/demo.sh attach` (`src/demo.rs`; debug builds). It plays a made-up tune over a copy of the
+  cached library. `dev/demo.sh spot set paused=no` starts it, `dev/demo.sh stop` ends it.
 - The log is at `~/.cache/spot/log` (the previous run's at `log.1`).
 - To try onboarding, point it at a throwaway directory so the real login is left alone:
   `XDG_CONFIG_HOME=/tmp/x/config XDG_CACHE_HOME=/tmp/x/cache SPOT_NO_BROWSER=1 target/debug/spot`
@@ -58,8 +62,18 @@ Each file starts with a comment saying what it holds.
 - `src/onboarding/`: first-run setup and `spot setup` (the Spotify app, logins, Last.fm, settings).
 - `src/main.rs`: startup, the main loop, and the command line's entry point.
 - `src/app.rs`, `src/model.rs`: the player's state and the messages its main loop runs on.
-- `src/views.rs`, `src/artist.rs`, `src/keys.rs`: what the right pane shows, artist pages, and keys.
-- `src/ui.rs`, `src/theme.rs`, `src/art.rs`: drawing the TUI, its colors, and the cover.
+- `src/views.rs`, `src/artist.rs`, `src/keys.rs`: what the open list shows, artist pages, and keys
+  and the mouse.
+- `src/ui.rs`: drawing the TUI: which room is open, the status line, the key help, the mini player.
+  `src/deck.rs` is what's playing, `src/wall.rs` the covers, `src/record.rs` the open list,
+  `src/stage.rs` the Stage.
+- `src/light.rs`: what the TUI is lit and moved by (the cover's colors, the sound), and when the
+  next frame is due. `src/chroma.rs` gets colors out of a cover; `src/theme.rs` has the fixed ones.
+- `src/glow.rs`: the cover's light behind the deck, a picture under the text.
+- `src/tap.rs`: the audio as it's heard, as bands, a wave and beats. `src/shape.rs`: songs' waveforms.
+- `src/canvas.rs`: pixels in cells (octants). `src/lettering.rs`: large type on it, by CoreText.
+- `src/scenes/`: the Stage's scenes, a file each, listed in `mod.rs`.
+- `src/lyrics.rs`: synced lyrics. `src/art.rs`: covers, fetched and encoded for the terminal.
 - `src/terminal.rs`: attaching a terminal to the background player, and the client side of it.
 - `src/playback.rs`: the list, the queue, skipping, seeking, volume.
 - `src/connect.rs`: Spotify Connect, as a device the other Spotify apps control. It talks to the
@@ -73,8 +87,12 @@ Each file starts with a comment saying what it holds.
 - `src/ctl.rs`, `src/cli.rs`: the command line (`spot play`, `spot queue`, …) over a Unix socket.
 - `src/settings.rs`: `~/.config/spot/config.toml`, documented in `docs/config.md`.
 - `src/launch.rs`: what the ⌥Space launcher asks the player (`spot launcher …`, tab-separated).
-- `mac/Launcher.swift`: the ⌥Space launcher, plain AppKit on Liquid Glass. Keep it redrawing
-  rarely: redrawing its card twice a second held ~100 MB of window server buffers.
+- `mac/`: the ⌥Space launcher, plain AppKit on Liquid Glass. `Launcher.swift` is the window, its
+  state and keys; `Card.swift` the layout, words and mouse; `Record.swift` everything that moves;
+  `Covers.swift` images and the light; `Player.swift` the socket. What moves is Core Animation on
+  small layers: redrawing the card twice a second held ~100 MB of window server buffers.
+- `mac/Demo.swift`: the launcher's `--demo`, which leaves the real one and the player alone.
+  `--demo --snapshot DIR` checks its keys and writes pictures of each state.
 - `install.sh`: builds and installs spot and the launcher (`mac/build-launcher.sh`).
 - `release.sh`: a release: signed, notarized, published, and the Homebrew cask
   (boopdotpng/homebrew-spot) updated. README.md's Releasing says how.

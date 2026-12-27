@@ -275,6 +275,11 @@ impl App {
         self.blocks().iter().map(|b| b.start + b.len).max().unwrap_or(0)
     }
 
+    /// All stops on an overview page in visual top-to-bottom order.
+    pub fn overview_order(&self) -> Vec<usize> {
+        self.blocks().into_iter().flat_map(|b| b.start..b.start + b.len).collect()
+    }
+
     pub fn card_at(&self, i: usize) -> Option<(Section, Link)> {
         self.view.card_at(self.grid_cols.get(), i).map(|(s, l)| (s, l.clone()))
     }

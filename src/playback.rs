@@ -62,6 +62,10 @@ impl App {
 
     /// Load `cur` into the player at the current position, playing if that's wanted.
     pub fn load_cur(&mut self) {
+        if demo::on() {
+            self.load_at = None;
+            return;
+        }
         if self.loaded || self.session().is_none() || self.load_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
@@ -475,12 +479,24 @@ impl App {
         }
     }
 
-    /// `e`: queue the highlighted song.
+    /// `e`: queue the highlighted song (including a search's top result song).
     pub fn enqueue_selected(&mut self) {
         if self.focus != Focus::Tracks || self.view.kind != Kind::Tracks || self.view.key == QUEUE_KEY {
             return;
         }
-        let Some(t) = self.selected_track().and_then(|i| self.view.tracks.get(i)).cloned() else { return };
+        let track = self.selected_track().and_then(|i| {
+            self.view.tracks.get(i).cloned().or_else(|| {
+                (self.view.info.is_some() && matches!(self.card_at(i), Some((Section::Top, _))))
+                    .then(|| self.view.hit.as_ref().and_then(|h| h.song.clone()))
+                    .flatten()
+            })
+        });
+        let Some(t) = track else {
+            if self.view.info.is_some() {
+                self.flash("open it to queue songs");
+            }
+            return;
+        };
         self.flash(format!("queued {}", t.name));
         self.enqueue([t]);
     }

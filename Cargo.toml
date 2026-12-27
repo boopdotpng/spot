@@ -1,6 +1,6 @@
 [package]
 name = "spot"
-version = "2.3.1"
+version = "2.4.0"
 edition = "2024"
 description = "Tiny Spotify TUI, with a command line"
 repository = "https://github.com/boopdotpng/spot"
@@ -38,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 dispatch2 = "0.3"
 objc2 = "0.6"
 block2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFAttributedString", "CFDictionary", "CFNumber", "CFCGTypes"] } # lettering.rs
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSDictionary", "NSValue", "NSURL", "NSGeometry", "objc2-core-foundation"] }
 
 # Local release builds (install.sh, `cargo build --release`) are incremental: an edit rebuilds in

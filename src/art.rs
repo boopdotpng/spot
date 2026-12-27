@@ -1,18 +1,36 @@
-// The playing song's album art, in the player strip. Covers are kept on disk once fetched. The player has no terminal of its own, so
-// the client asks the terminal what it can draw and passes that along when it attaches; the art
-// lives only as long as that terminal does (a new terminal needs its own copy anyway).
+// Covers: fetched once, kept on disk, and encoded for the attached terminal at each size they're
+// shown. The player has no terminal of its own, so the client asks the terminal what it can draw
+// and passes that along when it attaches; the encoded ones live only as long as that terminal
+// does (a new terminal needs its own copy anyway).
 
 use ratatui_image::{FilterType, Resize, picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions}, protocol::Protocol};
 
-use crate::*;
+use crate::{canvas::Rgb, scenes::Cover, *};
 
-const ROWS: u16 = 3; // the player strip's height
+/// A cover on show: which, and how many rows tall.
+pub type Key = (String, u16);
 
+enum Slot {
+    Loading,
+    Ready(Protocol),
+    Missing,
+}
+
+/// The attached terminal's covers.
 #[derive(Default)]
 pub struct Art {
-    pub url: Option<String>, // the cover wanted
-    pub image: Option<Protocol>, // the one on show; the last song's until the new one arrives
+    picker: Option<Picker>,
+    slots: HashMap<Key, (Slot, u64)>, // and the frame each was last wanted on
+    frame: u64,
+    loading: usize,
+    wanted: Vec<Key>, // asked for this frame and not here: fetched once it's drawn
 }
+
+/// Encoded covers held, by their area in square rows (a row is a few KB of picture at most):
+/// several screenfuls, some 30 MB at the outside.
+const HELD: u32 = 6000;
+/// Fetched at once.
+const AT_ONCE: usize = 12;
 
 /// Client side: what the terminal draws, and its cell size in pixels, as the `attach` arguments.
 /// Call it on the alternate screen. Inside tmux, kitty graphics would need passthrough the player
@@ -52,25 +70,10 @@ pub fn picker(protocol: &str, cell: &str) -> Picker {
     p
 }
 
-/// How wide the art is: square, in cells that usually aren't.
-fn columns(p: &Picker) -> u16 {
+/// How wide a square `rows` tall is, in cells that usually aren't square.
+fn columns(p: &Picker, rows: u16) -> u16 {
     let cell = p.font_size();
-    (ROWS as f32 * cell.height as f32 / cell.width as f32).round() as u16
-}
-
-/// Kitty draws to the pixel, so the art can fall short of its cells: the player strip's top is
-/// set off by the rule above it, and this keeps the bottom off the status line. Half blocks and
-/// sixels get it as it is, with no transparency to count on.
-fn inset(image: image::DynamicImage, picker: &Picker, size: ratatui::layout::Size) -> image::DynamicImage {
-    if picker.protocol_type() != ProtocolType::Kitty {
-        return image;
-    }
-    let cell = picker.font_size();
-    let (w, h) = ((size.width * cell.width) as u32, (size.height * cell.height) as u32);
-    let side = (h - h / 10).min(w);
-    let mut canvas = image::RgbaImage::new(w, h);
-    image::imageops::overlay(&mut canvas, &image.resize_to_fill(side, side, FilterType::Lanczos3).to_rgba8(), 0, 0);
-    canvas.into()
+    ((rows as f32 * cell.height as f32 / cell.width as f32).round() as u16).max(1)
 }
 
 /// The 300 px copy, for the header over a list (320 px for a portrait, and a playlist's
@@ -119,43 +122,128 @@ async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-async fn fetch(url: &str, picker: Picker) -> Option<Protocol> {
-    let bytes = fetch_bytes(&medium(url)).await?;
-    let size = ratatui::layout::Size::new(columns(&picker), ROWS);
+/// Spotify's 64 px copy, for a thumbnail a row tall.
+fn small(url: &str) -> String {
+    url.replacen("ab67616d0000b273", "ab67616d00004851", 1).replacen("ab67616d00001e02", "ab67616d00004851", 1).replacen("ab6761610000e5eb", "ab6761610000f178", 1)
+}
+
+async fn fetch(url: &str, picker: Picker, rows: u16) -> Option<Protocol> {
+    let size = ratatui::layout::Size::new(columns(&picker, rows), rows);
+    let px = rows as u32 * picker.font_size().height as u32;
+    let url = match px {
+        0..=64 => small(url),
+        65..=420 => medium(url),
+        _ => url.to_string(),
+    };
+    let bytes = fetch_bytes(&url).await?;
     let encode = move || {
-        let image = inset(image::load_from_memory(&bytes).ok()?, &picker, size);
+        let image = image::load_from_memory(&bytes).ok()?;
+        // filled to the pixel: the cells are only about square
+        let cell = picker.font_size();
+        let image = image.resize_to_fill((size.width * cell.width) as u32, (size.height * cell.height) as u32, FilterType::Lanczos3);
         picker.new_protocol(image, size, Resize::Fit(Some(FilterType::Lanczos3))).ok()
     };
     tokio::task::spawn_blocking(encode).await.ok()?
 }
 
-impl App {
-    /// Start fetching the playing song's cover, if that's changed and there's a terminal to show it.
-    pub fn sync_art(&mut self) {
-        let Some(picker) = self.terminal.as_ref().map(terminal::Display::picker) else { return };
-        let url = self.now().and_then(|t| t.cover.clone());
-        if url == self.art.url {
-            return;
-        }
-        self.art.url = url.clone();
-        let Some(url) = url else {
-            self.art.image = None;
-            return;
-        };
-        let tx = self.tx.clone();
-        self.rt.spawn(async move {
-            let image = fetch(&url, picker).await;
-            if image.is_none() {
-                log::debug!("no album art from {url}");
-            }
-            let _ = tx.send(Msg::Art(url, image));
-        });
+/// The cover as pixels, for the scenes and for its colors.
+pub async fn pixels(url: &str) -> Option<Cover> {
+    const SIDE: u32 = 200;
+    let bytes = fetch_bytes(&medium(url)).await?;
+    let read = move || {
+        let image = image::load_from_memory(&bytes).ok()?.resize_to_fill(SIDE, SIDE, FilterType::Triangle).to_rgb8();
+        let px: Vec<Rgb> = image.pixels().map(|p| p.0.map(|c| c as f32 / 255.0)).collect();
+        Some(Cover { side: SIDE as usize, px })
+    };
+    tokio::task::spawn_blocking(read).await.ok()?
+}
+
+impl Art {
+    pub fn new(picker: Picker) -> Art {
+        Art { picker: Some(picker), ..Default::default() }
     }
 
-    /// A cover arrived. It's dropped if the song has moved on, or the terminal it was made for has.
-    pub fn on_art(&mut self, url: String, image: Option<Protocol>) {
-        if self.art.url.as_ref() == Some(&url) {
-            self.art.image = image;
+    /// The terminal speaks kitty graphics.
+    pub fn kitty(&self) -> bool {
+        self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty)
+    }
+
+    /// Everything encoded again: the terminal was cleared, and its copies may have gone with it.
+    pub fn again(&mut self) {
+        self.slots.clear();
+    }
+
+    pub fn columns(&self, rows: u16) -> u16 {
+        self.picker.as_ref().map_or(rows * 2, |p| columns(p, rows))
+    }
+
+    /// The cover at `url` drawn `rows` tall with its top left at `x`, `y`, if it's here; else
+    /// it's on its way. Whether it was drawn.
+    pub fn draw(&mut self, f: &mut Frame, url: Option<&str>, x: u16, y: u16, rows: u16) -> bool {
+        let Some(url) = url.filter(|u| !u.is_empty()) else { return false };
+        let area = ratatui::layout::Rect { x, y, width: self.columns(rows), height: rows };
+        if area.intersection(f.area()) != area {
+            return false;
+        }
+        let key = (url.to_string(), rows);
+        match self.slots.get_mut(&key) {
+            Some((slot, seen)) => {
+                *seen = self.frame;
+                if let Slot::Ready(p) = slot {
+                    f.render_widget(ratatui_image::Image::new(p), area);
+                    return true;
+                }
+            }
+            None => self.wanted.push(key),
+        }
+        false
+    }
+}
+
+impl App {
+    /// Start fetching what the last frame wanted and didn't have, a few at a time (what's
+    /// scrolled past before its turn is never fetched), and let go of what's long off screen.
+    pub fn sync_art(&mut self) {
+        let art = &mut self.art;
+        art.frame += 1;
+        let Some(picker) = art.picker.clone() else { return };
+        for key in std::mem::take(&mut art.wanted) {
+            if art.loading >= AT_ONCE {
+                break;
+            }
+            if art.slots.contains_key(&key) {
+                continue;
+            }
+            art.loading += 1;
+            art.slots.insert(key.clone(), (Slot::Loading, art.frame));
+            let (tx, picker) = (self.tx.clone(), picker.clone());
+            self.rt.spawn(async move {
+                let image = fetch(&key.0, picker, key.1).await;
+                let _ = tx.send(Msg::Art(key, image));
+            });
+        }
+        let area = |k: &Key| k.1 as u32 * k.1 as u32;
+        let mut held: u32 = art.slots.keys().map(area).sum();
+        if held > HELD {
+            // the longest unseen first, never one from the frame just drawn
+            let mut old: Vec<(u64, Key)> = art.slots.iter().filter(|(_, (s, at))| at + 1 < art.frame && !matches!(s, Slot::Loading)).map(|(k, s)| (s.1, k.clone())).collect();
+            old.sort_unstable();
+            for (_, k) in old {
+                if held <= HELD * 3 / 4 {
+                    break;
+                }
+                held -= area(&k);
+                art.slots.remove(&k);
+            }
+        }
+    }
+
+    /// A cover arrived (dropped if the terminal it was made for has gone).
+    pub fn on_art(&mut self, key: Key, image: Option<Protocol>) {
+        self.art.loading = self.art.loading.saturating_sub(1);
+        if self.art.picker.is_some() {
+            let slot = image.map_or(Slot::Missing, Slot::Ready);
+            self.art.slots.insert(key, (slot, self.art.frame));
         }
     }
 }
@@ -173,7 +261,7 @@ mod tests {
     fn the_player_gets_what_the_client_saw() {
         let p = picker("kitty", "16x34");
         assert_eq!(p.protocol_type(), ProtocolType::Kitty);
-        assert_eq!(columns(&p), 6);
+        assert_eq!(columns(&p, 3), 6);
     }
 
     #[test]
@@ -181,20 +269,8 @@ mod tests {
         for (protocol, cell) in [("nonsense", "0x0"), ("halfblocks", "x")] {
             let p = picker(protocol, cell);
             assert_eq!(p.protocol_type(), ProtocolType::Halfblocks);
-            assert_eq!(columns(&p), 6);
+            assert_eq!(columns(&p, 3), 6);
         }
-    }
-
-    #[test]
-    fn kitty_art_stops_short_of_its_last_row() {
-        let opaque = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 9, 9, 255])));
-        let size = ratatui::layout::Size::new(6, 3);
-        let art = inset(opaque.clone(), &picker("kitty", "16x31"), size).to_rgba8();
-        assert_eq!(art.dimensions(), (96, 93));
-        assert_eq!(art.get_pixel(0, 0)[3], 255);
-        assert_eq!(art.get_pixel(0, 83)[3], 255);
-        assert_eq!(art.get_pixel(0, 84)[3], 0);
-        assert_eq!(inset(opaque, &picker("halfblocks", "16x31"), size).width(), 64);
     }
 
     #[test]

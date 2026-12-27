@@ -22,6 +22,8 @@ keeps its default.
 | `autoplay` | `true` | `true`, `false` | When the list (and the queue) runs out, carry on with Spotify's radio for the last song, as the Spotify apps do. `false` stops there; play starts the last song again. |
 | `connect` | `true` | `true`, `false` | Show up as a device in your other Spotify apps (your phone, the desktop app), under Spotify Connect. From one of them you can play something on spot, move what's playing to it, pause, skip, seek, set its volume and queue songs; spot's own list and queue stay its own. Starting something in spot makes it the device playing, as in any Spotify app. |
 | `device_name` | `"spot"` | a name, in quotes | What those apps call it. |
+| `fps` | `30` | `0` to `60` | How smoothly the TUI moves to the music, in frames a second. `0` holds it still: it draws once a second, for the clock. |
+| `menubar` | `true` | `true`, `false` | Show the playing song and quick controls in the macOS menu bar (Spot Launcher). Set to `false` to disable the menu bar item completely. |
 
 ```toml
 client_id = "0123456789abcdef0123456789abcdef"
@@ -32,6 +34,8 @@ lastfm = false
 autoplay = true
 connect = true
 device_name = "spot"
+fps = 30
+menubar = true
 ```
 
 `client_id` goes above any section, like every key in this table. Installs from before
@@ -39,7 +43,8 @@ config.toml keep theirs in `~/.config/spot/client_id`, which still works.
 
 ## Themes
 
-Themes color the TUI; `ctrl+t` cycles them, and the one picked is remembered.
+The TUI takes its colors from the playing song's cover. `ctrl+t` goes on from those to fixed
+themes and around again, and the one picked is remembered.
 
 The built-in themes are `desert`, `lagoon`, `moss`, `iris`, `blossom`, `mint` and `sorbet`. A
 `[themes.<name>.dark]` or `[themes.<name>.light]` section changes one of those, or adds a new one

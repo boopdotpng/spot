@@ -236,6 +236,9 @@ fn handle(mut conn: UnixStream, tx: mpsc::Sender<Msg>) {
         }
         return;
     }
+    if args == ["launcher", "levels"] {
+        return launch::levels(conn);
+    }
     let (rtx, rrx) = mpsc::channel();
     if tx.send(Msg::Ctl(args, rtx)).is_err() {
         return;

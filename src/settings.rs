@@ -17,6 +17,8 @@ const TEMPLATE: &str = "\
 # autoplay = true       # when a list runs out, carry on with the last song's radio
 # connect = true        # show up in your other Spotify apps' device lists (Spotify Connect)
 # device_name = \"spot\" # what they call it
+# fps = 30              # how smoothly the TUI moves to the music, 1 to 60; 0 holds it still
+# menubar = true        # show what's playing in the macOS menu bar (Spot Launcher)
 
 # Your own colors for the TUI: change a built-in theme, or add one to ctrl+t.
 # [themes.moss.dark]
@@ -32,12 +34,14 @@ pub struct Settings {
     pub autoplay: bool, // a list that runs out carries on with its last song's radio
     pub connect: bool, // a Spotify Connect device the other apps can play on and control
     pub device_name: String, // what they call it
+    pub fps: u32, // frames a second while the TUI moves to the music; 0 = it doesn't
+    pub menubar: bool, // show what's playing in the macOS menu bar (Spot Launcher)
     pub themes: Vec<Family>, // added to the built-in ones, or replacing them by name
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, autoplay: true, connect: true, device_name: "spot".into(), themes: vec![] }
+        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, autoplay: true, connect: true, device_name: "spot".into(), fps: 30, menubar: true, themes: vec![] }
     }
 }
 
@@ -114,6 +118,10 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             ("connect", _) => bad.push("connect: true or false".into()),
             ("device_name", Value::String(n)) if !n.trim().is_empty() => s.device_name = n.trim().into(),
             ("device_name", _) => bad.push("device_name: a name, in quotes".into()),
+            ("fps", Value::Integer(n @ 0..=60)) => s.fps = *n as u32,
+            ("fps", _) => bad.push("fps: 0 to 60".into()),
+            ("menubar", Value::Boolean(b)) => s.menubar = *b,
+            ("menubar", _) => bad.push("menubar: true or false".into()),
             ("themes", Value::Table(themes)) => {
                 for (name, t) in themes {
                     match t {
@@ -183,6 +191,7 @@ mod tests {
         assert_eq!((s.quality, s.cache_gb), (d.quality, d.cache_gb));
         assert_eq!(s.normalize, d.normalize);
         assert_eq!(s.lastfm, d.lastfm);
+        assert_eq!(s.menubar, d.menubar);
         assert_eq!(s.themes.len(), 1);
     }
 

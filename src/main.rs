@@ -28,7 +28,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Cell, List, ListItem, ListState, Paragraph, Row, Table, TableState},
+    widgets::{Block, Cell, Paragraph, Row, Table, TableState},
 };
 use serde_json::Value;
 
@@ -36,27 +36,42 @@ mod app;
 mod art;
 mod artist;
 mod fmt;
+mod glow;
 mod auth;
 mod cache;
+mod canvas;
+mod chroma;
 mod cli;
 mod connect;
 mod ctl;
+mod deck;
+mod demo;
 mod keys;
 mod lastfm;
 mod launch;
+#[allow(dead_code)] // a few shapes of it are only used by its tests so far
+mod lettering;
+mod light;
 mod lists;
+mod lyrics;
 mod metadata;
 mod model;
 mod onboarding;
 mod nowplaying;
 mod playback;
+mod record;
 mod save;
+mod scenes;
 mod settings;
+mod shape;
 mod sink;
+mod stage;
+mod tap;
 mod terminal;
 mod theme;
 mod ui;
 mod views;
+mod wall;
 mod webapi;
 
 use app::*;
@@ -303,11 +318,11 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let refresh_path = refresh_path();
 
     let redirect = std::env::var("SPOT_REDIRECT").unwrap_or_else(|_| REDIRECT.into());
-    let client_id = client_id(settings.client_id.take())?;
+    let client_id = if demo::on() { "demo".into() } else { client_id(settings.client_id.take())? };
     let oauth = oauth_client(&client_id, &redirect, SCOPES.to_vec())?;
 
     // Web API token: refreshed lazily from the saved refresh token
-    let refresh = fs::read_to_string(&refresh_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or(NOT_SET_UP)?;
+    let refresh = if demo::on() { "demo".into() } else { fs::read_to_string(&refresh_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or(NOT_SET_UP)? };
     let tok = Tok { access: String::new(), refresh, exp: Instant::now(), failed_login: None };
     // the audio session connects in the background
     let session = Session::new(session_config(), Some(cache.clone()));
@@ -357,15 +372,16 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     );
 
     let (sess, _) = tokio::sync::watch::channel(None);
-    rt.spawn(start_session(session, cache.clone(), tx.clone()));
-    rt.spawn(load_playlists(api.clone(), tx.clone()));
-    rt.spawn(refresh_liked(api.clone(), tx.clone()));
-    rt.spawn(load_shows(api.clone(), tx.clone()));
-
-    let theme = fs::read_to_string(dir.join("theme")).unwrap_or_default();
-    if let Some(i) = families().iter().position(|(name, ..)| name == theme.trim()) {
-        FAMILY.store(i, std::sync::atomic::Ordering::Relaxed);
+    if demo::on() {
+        demo::band();
+    } else {
+        rt.spawn(start_session(session, cache.clone(), tx.clone()));
+        rt.spawn(load_playlists(api.clone(), tx.clone()));
+        rt.spawn(refresh_liked(api.clone(), tx.clone()));
+        rt.spawn(load_shows(api.clone(), tx.clone()));
     }
+
+    remembered_look();
 
     let mut events = player.get_player_event_channel();
     let ptx = tx.clone();
@@ -390,11 +406,14 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     });
 
     let mtx = tx.clone();
-    let media = on_main(move || {
-        MediaControls::attach(move |ev| {
-            let _ = mtx.send(Msg::Media(ev));
+    // the demo keeps its hands off the real player's Now Playing
+    let media = if demo::on() { None } else {
+        on_main(move || {
+            MediaControls::attach(move |ev| {
+                let _ = mtx.send(Msg::Media(ev));
+            })
         })
-    });
+    };
 
     let (recent, recent_albums) = read_recent();
     let mut app = App {
@@ -422,7 +441,6 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         releases: Releases::All,
         tr_state: Sel::default(),
         tr_off: 0,
-        side_off: 0,
         focus: Focus::Playlists,
         input: None,
         live_search: false,
@@ -467,6 +485,12 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         quit: false,
         terminal: None,
         art: Default::default(),
+        light: Default::default(),
+        hits: vec![],
+        late: None,
+        wall_cols: 1,
+        wall_off: 0,
+        from_wall: false,
         act_on_load: None,
         shuffle_on_load: None,
         connect: None,
@@ -496,6 +520,9 @@ impl App {
         }
         self.note_heard();
         self.tick_watchers();
+        if demo::on() {
+            demo::tick(self);
+        }
     }
 
     /// When `tick` next needs to run: the earliest timer, and once a second while playing if
@@ -508,7 +535,10 @@ impl App {
             next = Some(next.map_or(at, |n| n.min(at)));
         }
         // the spinner turns while a list loads or the session connects
-        if every_second && (self.view.loading || self.sess.borrow().is_none()) {
+        if let Some(frame) = self.next_frame().filter(|_| every_second) {
+            next = Some(next.map_or(frame, |n| n.min(frame)));
+        }
+        if every_second && (self.view.loading || self.sess.borrow().is_none() && !demo::on()) {
             let spin = Instant::now() + SPIN;
             next = Some(next.map_or(spin, |n| n.min(spin)));
         }

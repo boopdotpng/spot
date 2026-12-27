@@ -77,11 +77,10 @@ pub fn and_list(names: &[&str]) -> String {
 }
 
 impl App {
-    /// The song `L` and `t` act on: the one under the cursor in a list of songs, else the one playing.
+    /// The song `L` and `t` act on: the one under the cursor in a list of songs (or a search's
+    /// top result song), else the one playing.
     pub fn song_to_save(&self) -> Option<Track> {
-        let listed = self.focus == Focus::Tracks && self.view.kind == Kind::Tracks;
-        let at = listed.then(|| self.selected_track().and_then(|i| self.view.tracks.get(i))).flatten();
-        at.or(self.now()).cloned()
+        self.target_track()
     }
 
     /// The playlists songs can be added to: Liked Songs, then theirs, in sidebar order.
@@ -157,6 +156,8 @@ impl App {
             Key::Esc => self.picker = None,
             Key::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
             Key::Up => p.sel = p.sel.saturating_sub(1),
+            Key::PageDown => p.sel = (p.sel + 10).min(n.saturating_sub(1)),
+            Key::PageUp => p.sel = p.sel.saturating_sub(10),
             Key::Tab | Key::BackTab => {
                 if let Some(&i) = p.shown().get(p.sel) {
                     p.rows[i].marked ^= true;
@@ -167,6 +168,14 @@ impl App {
             }
             Key::Backspace => {
                 p.filter.pop();
+                p.sel = 0;
+            }
+            Key::Char('u') if ctrl => {
+                p.filter.clear();
+                p.sel = 0;
+            }
+            Key::Char('w') if ctrl => {
+                keys::pop_word(&mut p.filter);
                 p.sel = 0;
             }
             Key::Char(c) if !ctrl => {

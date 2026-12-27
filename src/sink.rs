@@ -89,7 +89,9 @@ impl Iterator for Packet {
         }
         let s = *self.samples.get(self.at)?;
         self.at += 1;
-        Some(s * self.fader.next_gain())
+        let heard = s * self.fader.next_gain();
+        crate::tap::push(heard);
+        Some(heard)
     }
 }
 

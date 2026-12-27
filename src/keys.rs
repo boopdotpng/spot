@@ -29,6 +29,23 @@ pub struct Press {
     pub ctrl: bool,
 }
 
+/// The mouse, where it is in cells from the top left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mouse {
+    pub act: MouseAct,
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MouseAct {
+    Press,
+    Drag, // moved with the button down
+    Release,
+    Up,   // the wheel
+    Down,
+}
+
 const DETACHED: &str = "detached; `spot` brings it back";
 
 impl App {
@@ -52,6 +69,8 @@ impl App {
         if let Some((mut text, find)) = typing {
             match k {
                 Key::Backspace => _ = text.pop(),
+                Key::Char('u') if ctrl => text.clear(),
+                Key::Char('w') if ctrl => pop_word(&mut text),
                 Key::Char(c) if !ctrl => text.push(c),
                 _ if find => return self.on_find_key(k),
                 _ => return self.on_search_key(k),
@@ -64,26 +83,87 @@ impl App {
             return;
         }
         self.status.clear();
+        if !ctrl && self.on_stage_key(k) {
+            return;
+        }
         match k {
             Key::Char('t') if ctrl => self.flash(format!("theme: {}", cycle_family())),
-            Key::Char('f') if ctrl => self.set_find(""),
-            Key::Char('d') if ctrl => self.move_sel(15),
-            Key::Char('u') if ctrl => self.move_sel(-15),
+            Key::Char('f') if ctrl => {
+                if self.focus == Focus::Tracks && self.view.info.is_some() {
+                    self.flash("ctrl+f filters lists and the wall (press v on artist pages)");
+                } else {
+                    self.set_find("");
+                }
+            }
+            Key::Char('d') if ctrl => self.page_move(1),
+            Key::Char('u') if ctrl => self.page_move(-1),
             _ if ctrl => {}
-            _ => self.on_key(k),
+            _ => self.off_the_wall(|app| app.on_key(k)),
+        }
+    }
+
+    /// Do something that may open a list. The wall is home: esc from what's opened off it comes
+    /// back to it, not to whatever was open before.
+    fn off_the_wall(&mut self, act: impl FnOnce(&mut App)) {
+        let (wall, view) = (self.focus == Focus::Playlists, self.view.id);
+        act(self);
+        if wall && self.focus == Focus::Tracks && self.view.id != view {
+            self.history.clear();
+        }
+    }
+
+    /// A search is settled on (enter, tab): it stays open, and from the wall esc goes back there.
+    fn settle_search(&mut self) {
+        self.input = None;
+        self.live_search = false;
+        self.focus = Focus::Tracks;
+        if std::mem::take(&mut self.from_wall) {
+            self.history.clear();
         }
     }
 
     /// The find field's text changed.
     pub fn set_find(&mut self, text: &str) {
-        self.focus = Focus::Tracks;
         self.find = Some(text.to_string());
-        self.refilter();
-        self.tr_state.select(Some(0));
+        if self.focus == Focus::Playlists {
+            if !text.trim().is_empty() {
+                self.late = None;
+            }
+            let first = self.wall_indices().first().copied();
+            if self.podcasts {
+                self.sh_state.select(first);
+            } else {
+                self.pl_state.select(first);
+            }
+        } else {
+            self.refilter();
+            self.tr_state.select(Some(0));
+        }
     }
 
     /// The find field's keys that aren't typing.
     pub fn on_find_key(&mut self, k: Key) {
+        if self.focus == Focus::Playlists {
+            match k {
+                Key::Esc => self.close_find(),
+                Key::Enter => {
+                    let chosen = self.wall_selected();
+                    self.close_find();
+                    if let Some(i) = chosen {
+                        self.wall_pick(i);
+                        self.off_the_wall(App::wall_open);
+                    }
+                }
+                Key::Left => self.wall_move(-1, 0),
+                Key::Right => self.wall_move(1, 0),
+                Key::Up => self.wall_move(0, -1),
+                Key::Down => self.wall_move(0, 1),
+                Key::PageDown => self.page_move(1),
+                Key::PageUp => self.page_move(-1),
+                _ => {}
+            }
+            return;
+        }
         match k {
             Key::Esc => self.close_find(),
             Key::Enter => {
@@ -95,8 +175,8 @@ impl App {
             }
             Key::Down => self.move_sel(1),
             Key::Up => self.move_sel(-1),
-            Key::PageDown => self.move_sel(15),
-            Key::PageUp => self.move_sel(-15),
+            Key::PageDown => self.page_move(1),
+            Key::PageUp => self.page_move(-1),
             _ => {}
         }
     }
@@ -118,9 +198,7 @@ impl App {
                 let typed = self.input.as_deref().is_some_and(|q| !q.trim().is_empty());
                 self.search_at = None;
                 self.run_search();
-                self.input = None;
-                self.live_search = false;
-                self.focus = Focus::Tracks;
+                self.settle_search();
                 // enter plays what the cursor's on (the top result, unless it was moved), now or
                 // once the results are in
                 if typed && self.view.search_query().is_some() {
@@ -134,15 +212,16 @@ impl App {
                 self.input = None;
                 self.search_at = None;
                 self.end_live_search();
+                if std::mem::take(&mut self.from_wall) {
+                    self.focus = Focus::Playlists;
+                }
             }
             // into the results, playing nothing: the cursor's theirs from here (tab again goes
             // on through a page's sections)
             Key::Tab => {
                 self.search_at = None;
                 self.run_search();
-                self.input = None;
-                self.live_search = false;
-                self.focus = Focus::Tracks;
+                self.settle_search();
             }
             // the results' cursor: by line on a page of cards, else by row
             Key::Up if self.live_search => {
@@ -155,8 +234,8 @@ impl App {
                     self.move_sel(1);
                 }
             }
-            Key::PageDown if self.live_search => self.move_sel(15),
-            Key::PageUp if self.live_search => self.move_sel(-15),
+            Key::PageDown if self.live_search => self.page_move(1),
+            Key::PageUp if self.live_search => self.page_move(-1),
             _ => {}
         }
     }
@@ -181,16 +260,90 @@ impl App {
         }
     }
 
+    /// A click does what's under it (a row is picked first, then played); a drag along the
+    /// waveform scrubs; the wheel moves the cursor.
+    pub fn on_mouse(&mut self, m: Mouse) {
+        if self.picker.is_some() {
+            return;
+        }
+        if self.help {
+            self.help = m.act != MouseAct::Press;
+            return;
+        }
+        let at = ratatui::layout::Position { x: m.x, y: m.y };
+        let hot = self.hits.iter().rev().find(|(r, _)| r.contains(at)).map(|h| h.1);
+        match (m.act, hot) {
+            (MouseAct::Up | MouseAct::Down, _) if self.light.stage.is_some() => {}
+            (MouseAct::Up | MouseAct::Down, _) => {
+                let d = if m.act == MouseAct::Up { -1 } else { 1 };
+                if self.focus == Focus::Playlists {
+                    self.wall_move(0, d);
+                } else if self.grid_move(0, d).is_none() {
+                    // stops at the ends, where a key would go around
+                    let (n, at) = (self.shown().len(), self.tr_state.selected().unwrap_or(0));
+                    self.tr_state.select(Some(at.saturating_add_signed(d * 3).min(n.saturating_sub(1))));
+                }
+            }
+            // the playhead follows a drag, wherever the mouse strays, and the song goes there once
+            // it's let go: seeking on every step would ask Spotify for a piece of each
+            (MouseAct::Press, Some(Hot::Seek(..))) => self.light.scrub = self.scrub_at(m.x),
+            (MouseAct::Drag, _) if self.light.scrub.is_some() => self.light.scrub = self.scrub_at(m.x),
+            (MouseAct::Release, _) => {
+                if let Some(ms) = self.light.scrub.take() {
+                    self.seek_to(ms);
+                }
+            }
+            (MouseAct::Press, Some(hot)) => match hot {
+                Hot::Late(i) => {
+                    self.late = Some(i);
+                    self.off_the_wall(App::wall_open);
+                }
+                Hot::Tile(i) => {
+                    self.wall_pick(i);
+                    self.off_the_wall(App::wall_open);
+                }
+                Hot::Row(r) if self.tr_state.selected() == Some(r) => self.enter(),
+                Hot::Row(r) => self.tr_state.select(Some(r)),
+                Hot::Toggle => self.toggle(),
+                Hot::Stage => self.toggle_stage(),
+                Hot::Shuffle => self.toggle_shuffle(),
+                Hot::Repeat => self.cycle_repeat(),
+                Hot::Back => self.on_key(Key::Esc),
+                Hot::Seek(..) => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// The time in the song at column `x` of the waveform.
+    fn scrub_at(&self, x: u16) -> Option<u64> {
+        let (left, w) = self.hits.iter().find_map(|h| if let Hot::Seek(x, w) = h.1 { Some((x, w)) } else { None })?;
+        let ms = self.now()?.ms;
+        Some(ms * x.saturating_sub(left).min(w) as u64 / w.max(1) as u64)
+    }
+
     /// A key while no prompt has the keyboard.
     pub fn on_key(&mut self, k: Key) {
         match k {
             Key::Char('q') => self.quit = true,
             Key::Char('d') => self.detach_terminal_saying(DETACHED),
-            Key::Char('/') => self.input = Some(String::new()),
+            Key::Char('/') => {
+                self.from_wall = self.focus == Focus::Playlists;
+                self.input = Some(String::new());
+            }
+            Key::Char('z') => self.toggle_stage(),
+            Key::Char('w') => self.toggle_words(),
             Key::Char('?') => self.help = true,
             Key::Char('[') => self.back(),
             Key::Char(']') => self.forward(),
-            Key::Char('*') if self.focus == Focus::Playlists && !self.podcasts => {
+            // the wall: tile to tile, line to line
+            Key::Left | Key::Char('h') if self.focus == Focus::Playlists => self.wall_move(-1, 0),
+            Key::Right | Key::Char('l') if self.focus == Focus::Playlists => self.wall_move(1, 0),
+            Key::Up | Key::Char('k') if self.focus == Focus::Playlists => self.wall_move(0, -1),
+            Key::Down | Key::Char('j') if self.focus == Focus::Playlists => self.wall_move(0, 1),
+            Key::Esc | Key::Backspace if self.focus == Focus::Playlists => {}
+            Key::Char('P') if self.focus == Focus::Playlists => self.wall_play(),
+            Key::Char('*') if self.focus == Focus::Playlists && self.late.is_none() && !self.podcasts => {
                 if let Some(i) = self.pl_state.selected() {
                     self.toggle_pin(i);
                 }
@@ -198,21 +351,21 @@ impl App {
             // `v`: how the open list is shown; a playlist's order, an artist page's part
             Key::Char('v') if self.dated() => self.set_sort(self.sort.next()),
             Key::Char('v') => self.toggle_artist_mode(),
-            // cards: left and right go card to card, up and down line to line
-            Key::Left | Key::Char('h') if self.focus == Focus::Tracks && self.grid_move(-1, 0) == Some(true) => {}
+            // cards: left and right go card to card, up and down line to line (stops at column 0)
+            Key::Left | Key::Char('h') if self.focus == Focus::Tracks && self.grid_move(-1, 0).is_some() => {}
             Key::Right | Key::Char('l') if self.focus == Focus::Tracks && self.grid_move(1, 0).is_some() => {}
             Key::Down | Key::Char('j') if self.focus == Focus::Tracks && self.grid_move(0, 1).is_some() => {}
             Key::Up | Key::Char('k') if self.focus == Focus::Tracks && self.grid_move(0, -1).is_some() => {}
-            // a search's page or an artist's: tab goes section to section (left still reaches the sidebar)
+            // a search's page or an artist's: tab goes section to section
             Key::Tab | Key::BackTab if self.focus == Focus::Tracks && self.view.info.is_some() && self.section_jump(k == Key::BackTab) => {}
             Key::Char('P') if self.view.artist.is_some() && self.view.info.is_some() => self.play_artist(),
-            Key::Tab | Key::BackTab | Key::Left | Key::Right | Key::Char('h') | Key::Char('l') => {
-                self.focus = match (&self.focus, k) {
-                    (_, Key::Left | Key::Char('h')) => Focus::Playlists,
-                    (_, Key::Right | Key::Char('l')) => Focus::Tracks,
-                    (Focus::Playlists, _) => Focus::Tracks,
-                    (Focus::Tracks, _) => Focus::Playlists,
-                }
+            // tab toggles between the wall and an already-open list (never an empty placeholder)
+            Key::Tab | Key::BackTab => {
+                self.focus = match self.focus {
+                    Focus::Playlists if !self.view.key.is_empty() => Focus::Tracks,
+                    Focus::Tracks => Focus::Playlists,
+                    _ => Focus::Playlists,
+                };
             }
             Key::Char(' ') => self.toggle(),
             Key::Char('s') => self.toggle_shuffle(),
@@ -224,6 +377,7 @@ impl App {
             Key::Char('y') => self.copy_link(),
             Key::Char('m') => self.toggle_podcasts(),
             Key::Char('f') => self.cycle_releases(),
+            // back through what was open, and from the first of those to the wall
             Key::Esc | Key::Backspace => self.back(),
             Key::Char('n') => self.skip_soon(1),
             Key::Char('p') => self.prev(),
@@ -240,30 +394,19 @@ impl App {
             Key::Enter => self.enter(),
             Key::Down | Key::Char('j') => self.move_sel(1),
             Key::Up | Key::Char('k') => self.move_sel(-1),
-            Key::PageDown => self.move_sel(15),
-            Key::PageUp => self.move_sel(-15),
-            Key::Char('g') | Key::Home => self.move_sel(isize::MIN / 2),
-            Key::Char('G') | Key::End => self.move_sel(isize::MAX / 2),
+            Key::PageDown => self.page_move(1),
+            Key::PageUp => self.page_move(-1),
+            Key::Char('g') | Key::Home => self.jump_end(false),
+            Key::Char('G') | Key::End => self.jump_end(true),
             Key::Char('M') => self.move_to_middle(),
             _ => {}
         }
     }
 
-    /// Enter: open the sidebar's list, or play / open the row.
+    /// Enter: open the wall's tile, or play / open the row.
     pub fn enter(&mut self) {
         match self.focus {
-            Focus::Playlists if self.podcasts => {
-                if let Some(l) = self.sh_state.selected().and_then(|i| self.shows.get(i)).cloned() {
-                    self.open_podcast_row(l);
-                    self.focus = Focus::Tracks;
-                }
-            }
-            Focus::Playlists => {
-                if let Some(i) = self.pl_state.selected() {
-                    self.open_playlist(i);
-                    self.focus = Focus::Tracks;
-                }
-            }
+            Focus::Playlists => self.wall_open(),
             Focus::Tracks => {
                 if let Some(i) = self.selected_track() {
                     self.activate(i);
@@ -271,6 +414,35 @@ impl App {
             }
         }
     }
+}
+
+/// Remove trailing whitespace and the last word from a prompt buffer (`ctrl+w`).
+pub fn pop_word(s: &mut String) {
+    while s.ends_with(char::is_whitespace) {
+        s.pop();
+    }
+    while let Some(c) = s.chars().next_back() {
+        if c.is_whitespace() {
+            break;
+        }
+        s.pop();
+    }
+}
+
+/// An SGR mouse report's `button;x;y` (from 1). Only the left button and the wheel do anything.
+fn mouse(params: &[u8], down: bool) -> Option<Mouse> {
+    let mut n = std::str::from_utf8(params).ok()?.split(';').map(|p| p.parse::<u16>().ok());
+    let (button, x, y) = (n.next()??, n.next()??, n.next()??);
+    // 4, 8 and 16 are shift, alt and ctrl
+    let act = match button & !28 {
+        0 if down => MouseAct::Press,
+        0 => MouseAct::Release,
+        32 => MouseAct::Drag,
+        64 => MouseAct::Up,
+        65 => MouseAct::Down,
+        _ => return None,
+    };
+    Some(Mouse { act, x: x.saturating_sub(1), y: y.saturating_sub(1) })
 }
 
 /// Parse raw terminal input. Crossterm's reader can't be used: it treats the terminal's color
@@ -304,6 +476,9 @@ pub fn parse_input(b: &[u8]) -> Vec<Msg> {
                         (b'~', b"5") => Some(key(Key::PageUp)),
                         (b'~', b"6") => Some(key(Key::PageDown)),
                         (b'Z', _) => Some(key(Key::BackTab)),
+                        (b'I', _) => Some(Msg::Focused(true)),
+                        (b'O', _) => Some(Msg::Focused(false)),
+                        (b'M' | b'm', _) if params.starts_with(b"<") => mouse(&params[1..], fin == b'M').map(Msg::Mouse),
                         (b'n', _) if params == b"?997;1" || params == b"?997;2" => {
                             Some(Msg::Scheme(params == b"?997;2"))
                         }
@@ -388,9 +563,32 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_mouse_and_focus() {
+        let m = parse_input(b"\x1b[<0;10;5M\x1b[<0;10;5m\x1b[<65;1;1M\x1b[Oj\x1b[I");
+        assert!(matches!(m[0], Msg::Mouse(Mouse { act: MouseAct::Press, x: 9, y: 4 })));
+        assert!(matches!(m[1], Msg::Mouse(Mouse { act: MouseAct::Release, x: 9, y: 4 })));
+        assert!(matches!(m[2], Msg::Mouse(Mouse { act: MouseAct::Down, x: 0, y: 0 })));
+        assert!(matches!(m[3], Msg::Focused(false)));
+        assert!(matches!(m[4], Msg::Key(Press { key: Key::Char('j'), .. })));
+        assert!(matches!(m[5], Msg::Focused(true)));
+        assert_eq!(m.len(), 6);
+    }
+
+    #[test]
     fn color_scheme_reports_dont_eat_keys() {
         let m = parse_input(b"\x1b[?997;2nq");
         assert!(matches!(m[0], Msg::Scheme(true)));
         assert!(matches!(m[1], Msg::Key(Press { key: Key::Char('q'), ctrl: false })));
+    }
+
+    #[test]
+    fn pop_word_trims_last_word() {
+        let mut s = "daft punk   ".to_string();
+        pop_word(&mut s);
+        assert_eq!(s, "daft ");
+        pop_word(&mut s);
+        assert_eq!(s, "");
+        pop_word(&mut s);
+        assert_eq!(s, "");
     }
 }

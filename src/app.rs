@@ -2,10 +2,26 @@
 
 use crate::*;
 
+/// Which of the two rooms is open: the wall of covers (playlists, podcasts), or a record: the
+/// open list.
 #[derive(PartialEq)]
 pub enum Focus {
     Playlists,
     Tracks,
+}
+
+/// What a place on screen does when it's clicked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hot {
+    Late(usize),  // a recently played one on the wall
+    Tile(usize),  // a playlist (or podcast) on it
+    Row(usize),   // a row of the open list
+    Seek(u16, u16), // the seek bar: its left end and width
+    Toggle,
+    Stage,
+    Shuffle,
+    Repeat,
+    Back,
 }
 
 /// Whose an album is: the names to show, and the artists among them to go to (uri, name), in
@@ -179,7 +195,6 @@ pub struct App {
     pub releases: Releases,             // which releases new artist pages list (remembered)
     pub tr_state: Sel,
     pub tr_off: usize, // the right pane's first line on screen (the terminal keeps the cursor in view)
-    pub side_off: usize, // and the sidebar's
     pub focus: Focus,
     pub input: Option<String>,
     pub live_search: bool, // the open view is this prompt's results, so the next ones replace it
@@ -224,6 +239,12 @@ pub struct App {
     pub quit: bool,
     pub terminal: Option<terminal::Display>, // the attached TUI, if one is
     pub art: art::Art,
+    pub light: light::Light, // what the TUI is lit by: the cover's colors, and the sound
+    pub hits: Vec<(ratatui::layout::Rect, Hot)>, // what a click does, by where the last frame put it (later ones on top)
+    pub late: Option<usize>, // the wall's cursor is on this recently played one (else on pl_state's list)
+    pub wall_cols: usize, // tiles to a line on the wall, as last laid out
+    pub wall_off: usize,  // its first line of tiles on screen
+    pub from_wall: bool,  // the search being typed was started from the wall: esc goes back there
     pub act_on_load: Option<u64>, // a search enter was pressed on before its results came: play its top result once they do
     pub shuffle_on_load: Option<u64>, // a view to shuffle and play once it's all loaded
     pub connect: Option<connect::Connect>, // being a Spotify Connect device, once the session is up
@@ -238,11 +259,17 @@ impl App {
             Msg::Attach(a) => self.attach_terminal(a),
             Msg::Terminal { id, event } => self.terminal_event(id, event),
             Msg::Scheme(light) => {
-                LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+                // what it says goes only until its background is known: one can be light in a dark system
+                if bg_hex().is_none() {
+                    LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+                }
                 // the background changed with it: ask for the new one (answered as Msg::Background)
                 self.query_background();
             }
-            Msg::Background(bg) => BG.store(bg, std::sync::atomic::Ordering::Relaxed),
+            Msg::Background(bg) => {
+                BG.store(bg, std::sync::atomic::Ordering::Relaxed);
+                LIGHT.store(canvas::luma(canvas::rgb(bg)) > 0.5, std::sync::atomic::Ordering::Relaxed);
+            }
             Msg::Player(ev) => self.on_player(ev),
             Msg::Playlists(mut p) => {
                 let n = p.len();
@@ -438,7 +465,11 @@ impl App {
             Msg::Ctl(req, reply) => self.on_ctl(req, reply),
             Msg::Loaded(reply, then, list) => self.on_loaded(reply, then, list),
             Msg::Watch(w) => self.watch(w),
-            Msg::Art(url, art) => self.on_art(url, art),
+            Msg::Art(key, art) => self.on_art(key, art),
+            Msg::Cover(url, cover, raw) => self.on_cover(url, cover, raw),
+            Msg::Lyrics(uri, words) => self.on_lyrics(uri, words),
+            Msg::Mouse(m) => self.on_mouse(m),
+            Msg::Focused(on) => self.light.focused = on,
             Msg::Saved(s) => self.on_saved(s),
             Msg::Has { key, uri, has } => self.on_has(&key, &uri, has),
             Msg::LikedSongs(tracks) => {
@@ -455,18 +486,23 @@ impl App {
     /// Pin a playlist to the top of the sidebar, or put it back where Spotify lists it. The
     /// selection stays on the same playlist.
     pub fn toggle_pin(&mut self, i: usize) {
-        let Some(id) = self.playlists.get(i).and_then(|p| p.id.clone()) else { return };
+        let Some((id, name)) = self.playlists.get(i).and_then(|p| Some((p.id.clone()?, p.name.clone()))) else { return };
         let selected = self.pl_state.selected().and_then(|s| self.playlists.get(s)).map(Playlist::key);
-        match self.pinned.iter().position(|x| *x == id) {
+        let pinned = match self.pinned.iter().position(|x| *x == id) {
             Some(at) => {
                 self.pinned.remove(at);
+                false
             }
-            None => self.pinned.push(id),
-        }
+            None => {
+                self.pinned.push(id);
+                true
+            }
+        };
         save_pinned(&self.pinned);
         pin_order(&mut self.playlists, &self.pinned);
         if let Some(k) = selected {
             self.pl_state.select(self.playlists.iter().position(|p| p.key() == k));
         }
+        self.flash(format!("{} {name}", if pinned { "pinned" } else { "unpinned" }));
     }
 }

@@ -62,15 +62,21 @@ fn release_row(l: &Link, section: &str) -> String {
 
 /// The recently played, newest first, as one section: an album with ALBUM_AFTER or more of its
 /// songs heard lately is the album instead, where the newest of them is (and once, even if it
-/// was played as an album too). `albums`: the album each song is on, by the song's uri.
-fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>) -> Vec<String> {
+/// was played as an album too). `albums`: the album each song is on, by the song's uri. `now`:
+/// the song playing, which is left out: it's on show already, and the first here is the one before.
+fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>, now: Option<&str>) -> Vec<String> {
+    recent_links(recent, albums, now).iter().map(|l| link_row(l, "Recent")).collect()
+}
+
+/// Those as links (the TUI's wall shows them too).
+pub fn recent_links(recent: &[Link], albums: &HashMap<String, Link>, now: Option<&str>) -> Vec<Link> {
     let mut heard: HashMap<&str, usize> = HashMap::new();
     for a in recent.iter().filter_map(|l| albums.get(&l.uri)) {
         *heard.entry(a.uri.as_str()).or_default() += 1;
     }
     let mut shown = HashSet::new();
     let mut rows = vec![];
-    for l in recent {
+    for l in recent.iter().filter(|l| Some(l.uri.as_str()) != now) {
         let row = match albums.get(&l.uri).filter(|a| heard[a.uri.as_str()] >= ALBUM_AFTER) {
             Some(a) => a.clone(),
             // the subtitle says it's a song: just whose
@@ -78,31 +84,56 @@ fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>) -> Vec<String> {
             None => l.clone(),
         };
         if shown.insert(row.uri.clone()) {
-            rows.push(link_row(&row, "Recent"));
+            rows.push(row);
         }
     }
     rows
 }
 
+/// `launcher levels`: the sound, as a line of 16 frequency bands (low to high) and a beat, each
+/// 0 to 99, twenty times a second until the launcher hangs up. It listens on this connection's
+/// own thread, so the player's main loop isn't woken for it.
+pub fn levels(mut conn: std::os::unix::net::UnixStream) {
+    use std::io::Write;
+    let _ = conn.set_write_timeout(Some(Duration::from_millis(200)));
+    let mut ear = tap::Ear::default();
+    if writeln!(conn, "0").is_err() {
+        return;
+    }
+    loop {
+        let s = ear.listen();
+        let each = tap::BANDS / 16;
+        let bands = s.bands.chunks(each).map(|b| b.iter().sum::<f32>() / each as f32);
+        let line: Vec<String> = bands.chain([s.beat]).map(|v| ((v * 99.0) as u32).min(99).to_string()).collect();
+        if writeln!(conn, "{}", line.join("\t")).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 impl App {
     pub fn launcher_cmd(&mut self, args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
-        let usage = || (2, "launcher: status, lists, search <words>, songs <uri>, song <uri>, radio <uri> [cover], play <uri>, from <list> <song>, queue <uri> or has <uri>".to_string());
+        let usage = || (2, "launcher: status, lists, search <words>, resolve <url|uri>, songs <uri>, song <uri>, radio <uri> [cover], play <uri>, from <list> <song>, queue <uri>, playnext <uri>, upnext, jump <n>, dequeue <n>, move <from> <to>, or has <uri>".to_string());
         let (sub, rest) = args.split_first().ok_or_else(usage)?;
         match sub.as_str() {
             // playing (1 or empty), name, artists, uri, cover url, position ms, length ms,
-            // shuffle (1 or empty), repeat (off, all, one), liked (1 or empty); nothing playing is no line
+            // shuffle (1 or empty), repeat (off, all, one), liked (1 or empty), volume (0-100),
+            // menubar (1 or empty); nothing playing is no line
             "status" => {
                 let on = |b: bool| if b { "1" } else { "" };
+                let vol = self.vol_pct().to_string();
+                let mb = on(self.settings.menubar);
                 let row = |t: &Track| {
                     let pos = self.position().min(t.ms).to_string();
-                    tsv_row(&[on(self.want_play), &t.name, &t.artists, &t.uri, t.cover.as_deref().unwrap_or(""), &pos, &t.ms.to_string(), on(self.shuffle), self.repeat.name(), on(self.liked.contains(&t.uri))])
+                    tsv_row(&[on(self.want_play), &t.name, &t.artists, &t.uri, t.cover.as_deref().unwrap_or(""), &pos, &t.ms.to_string(), on(self.shuffle), self.repeat.name(), on(self.liked.contains(&t.uri)), &vol, mb])
                 };
                 Ok(Some(self.now().map(row).unwrap_or_default()))
             }
             // what was played lately (lists started, songs heard for HEARD_MS or more), newest
             // first, then all of your playlists (the launcher matches them as you type)
             "lists" => {
-                let recent = mark_liked(recent_rows(&self.recent, &self.recent_albums), &self.liked);
+                let recent = mark_liked(recent_rows(&self.recent, &self.recent_albums, self.now().map(|t| t.uri.as_str())), &self.liked);
                 let mine = self.playlists.iter().map(|p| {
                     let l = Link { uri: p.uri(), name: p.name.clone(), sub: "Playlist".into(), single: false, image: p.image.clone() };
                     // ⌘P lists those songs can be added to
@@ -112,17 +143,80 @@ impl App {
                 Ok(Some(recent.into_iter().chain(mine).collect::<Vec<_>>().join("\n")))
             }
             "search" => {
-                if rest.is_empty() {
+                let q = rest.join(" ");
+                let q = q.trim();
+                if q.is_empty() {
                     return Err(usage());
                 }
-                let (api, q, reply, liked) = (self.api.clone(), rest.join(" "), reply.clone(), self.liked.clone());
+                if let Some((kind, id)) = parse_spotify_link(q) {
+                    return self.launcher_resolve(kind, id, reply);
+                }
+                let (ty, term) = parse_search_filter(q);
+                if term.is_empty() {
+                    return Ok(Some(String::new()));
+                }
+                let (api, term, reply, liked) = (self.api.clone(), term.to_string(), reply.clone(), self.liked.clone());
                 self.rt.spawn(async move {
-                    let _ = reply.send(match search_all(&api, &q, 5).await {
-                        Err(e) => (1, e),
-                        Ok(v) => (0, mark_liked(mixed_rows(&q, &v), &liked).join("\n")),
-                    });
+                    let res = match ty {
+                        Some(ty) => {
+                            let mut items = vec![];
+                            match search(&api, &term, ty, 10, |page, _| items.extend(page.iter().cloned())).await {
+                                Err(e) => (1, e),
+                                Ok(()) => (0, mark_liked(typed_rows(ty, &items), &liked).join("\n")),
+                            }
+                        }
+                        None => match search_all(&api, &term, 8).await {
+                            Err(e) => (1, e),
+                            Ok(v) => (0, mark_liked(mixed_rows(&term, &v), &liked).join("\n")),
+                        },
+                    };
+                    let _ = reply.send(res);
                 });
                 Ok(None)
+            }
+            "resolve" => {
+                let raw = rest.join(" ");
+                let Some((kind, id)) = parse_spotify_link(raw.trim()) else {
+                    return Err((1, "not a Spotify link".into()));
+                };
+                self.launcher_resolve(kind, id, reply)
+            }
+            "upnext" => {
+                let row = |t: &Track, section: &str, idx: usize| {
+                    tsv_row(&[&t.uri, &t.name, &t.artists, t.cover.as_deref().unwrap_or(""), &t.ms.to_string(), if t.explicit { "1" } else { "" }, section, &(idx + 1).to_string()])
+                };
+                let queued = self.upnext.iter().enumerate().map(|(i, t)| row(t, "Queued", i));
+                let base = self.upnext.len();
+                let next_label = self.queue.as_ref().map(|q| format!("Next from {}", q.name)).unwrap_or_else(|| "Next".into());
+                let upcoming = self.queue.iter().flat_map(Queue::upcoming).take(20).enumerate().map(|(i, t)| row(t, &next_label, base + i));
+                let rows = mark_liked(queued.chain(upcoming).collect(), &self.liked);
+                Ok(Some(rows.join("\n")))
+            }
+            "jump" => {
+                let Some(n) = rest.first().and_then(|s| s.parse::<usize>().ok()) else { return Err(usage()) };
+                match n.checked_sub(self.upnext.len()) {
+                    None => self.play_queued(n),
+                    Some(after) => self.play_upcoming(after),
+                }
+                Ok(Some(String::new()))
+            }
+            "dequeue" => {
+                let Some(n) = rest.first().and_then(|s| s.parse::<usize>().ok()) else { return Err(usage()) };
+                match self.dequeue(n) {
+                    Some(t) => Ok(Some(t.name)),
+                    None => Err((1, "only queued songs can be removed".into())),
+                }
+            }
+            "move" => {
+                let [from, to] = &rest[..] else { return Err(usage()) };
+                let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) else { return Err(usage()) };
+                if from >= self.upnext.len() || to >= self.upnext.len() {
+                    return Err((1, "only queued songs can be reordered".into()));
+                }
+                let item = self.upnext.remove(from);
+                self.upnext.insert(to, item);
+                self.queue_changed();
+                Ok(Some(String::new()))
             }
             // ⏎ on a result: Liked Songs or one of their playlists plays shuffled, anything else
             // (a radio, say) as `play` would
@@ -145,6 +239,15 @@ impl App {
                 }
                 let mut uris: Vec<String> = self.upnext.iter().map(|t| t.uri.clone()).collect();
                 uris.extend(rest.iter().cloned());
+                self.queue_cmd(uris, reply).map(|r| r.map(|_| String::new()))
+            }
+            // ⇧⏎: right after the current song (front of the queue)
+            "playnext" => {
+                if rest.is_empty() {
+                    return Err(usage());
+                }
+                let mut uris: Vec<String> = rest.to_vec();
+                uris.extend(self.upnext.iter().map(|t| t.uri.clone()));
                 self.queue_cmd(uris, reply).map(|r| r.map(|_| String::new()))
             }
             // ⌘P's ✓ marks: which of Liked Songs and their playlists have the song, as Spotify
@@ -201,6 +304,24 @@ impl App {
             }
             _ => Err(usage()),
         }
+    }
+
+    /// Resolve a Spotify link/URI (`track`, `album`, `artist`, `playlist`, `show`, `episode`)
+    /// into a single launcher row.
+    fn launcher_resolve(&mut self, kind: &'static str, id: String, reply: &Reply) -> Result<Option<String>, Fail> {
+        let (api, reply, liked) = (self.api.clone(), reply.clone(), self.liked.clone());
+        self.rt.spawn(async move {
+            let url = format!("{API}/{kind}s/{id}");
+            let res = match api.get(&url).await {
+                Err(e) => (1, format!("couldn't open link: {e}")),
+                Ok(v) => match format_item(kind, &v, "From link", true) {
+                    Some(row) => (0, mark_liked(vec![row], &liked).join("\n")),
+                    None => (1, "couldn't read Spotify link".into()),
+                },
+            };
+            let _ = reply.send(res);
+        });
+        Ok(None)
     }
 
     /// → on a song in the launcher: its album, then each of its artists, to go to either, then
@@ -299,6 +420,122 @@ impl App {
     }
 }
 
+/// Parse launcher search prefixes: `@artist`, `a:album`, `#playlist`, `p:podcast`, `s:song`.
+fn parse_search_filter(q: &str) -> (Option<&'static str>, &str) {
+    let q = q.trim();
+    if let Some(rest) = q.strip_prefix('@') {
+        return (Some("artist"), rest.trim());
+    }
+    if let Some(rest) = q.strip_prefix('#') {
+        return (Some("playlist"), rest.trim());
+    }
+    if let Some((prefix, rest)) = q.split_once(':') {
+        let ty = match prefix.to_ascii_lowercase().as_str() {
+            "a" | "album" => Some("album"),
+            "p" | "pod" | "podcast" | "show" => Some("show"),
+            "s" | "song" | "t" | "track" => Some("track"),
+            "ar" | "artist" => Some("artist"),
+            "pl" | "playlist" => Some("playlist"),
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            return (Some(ty), rest.trim());
+        }
+    }
+    (None, q)
+}
+
+/// Extract `(kind, id)` from an `open.spotify.com/...` URL or `spotify:<kind>:<id>` URI.
+fn parse_spotify_link(raw: &str) -> Option<(&'static str, String)> {
+    let s = raw.trim();
+    let kind_of = |k: &str| match k {
+        "track" => Some("track"),
+        "album" => Some("album"),
+        "artist" => Some("artist"),
+        "playlist" => Some("playlist"),
+        "show" => Some("show"),
+        "episode" => Some("episode"),
+        _ => None,
+    };
+    if let Some(rest) = s.strip_prefix("spotify:") {
+        let mut parts = rest.split(':');
+        let kind = kind_of(parts.next()?)?;
+        let id = parts.next()?.trim();
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some((kind, id.to_string()));
+        }
+        return None;
+    }
+    let rest = s
+        .strip_prefix("https://open.spotify.com/")
+        .or_else(|| s.strip_prefix("http://open.spotify.com/"))
+        .or_else(|| s.strip_prefix("open.spotify.com/"))?;
+    let mut parts = rest.split(['/', '?', '#']).filter(|p| !p.is_empty() && !p.starts_with("intl-"));
+    let kind = kind_of(parts.next()?)?;
+    let id = parts.next()?;
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Some((kind, id.to_string()));
+    }
+    None
+}
+
+/// Format a single Spotify Web API item (`track`, `album`, `artist`, `playlist`, `show`, `episode`)
+/// as a launcher TSV row.
+fn format_item(kind: &str, i: &Value, section: &str, with_kind: bool) -> Option<String> {
+    if i.is_null() {
+        return None;
+    }
+    match kind {
+        "track" => {
+            let t = parse_track(i)?;
+            let sub = if with_kind { format!("Song · {}", t.artists) } else { format!("{} · {}", t.artists, t.album) };
+            Some(tsv_row(&[&t.uri, &t.name, &sub, &cover(&i["album"]), &t.ms.to_string(), if t.explicit { "1" } else { "" }, section]))
+        }
+        "episode" => {
+            let t = parse_episode(i, None)?;
+            let sub = if with_kind { format!("Episode · {}", t.artists) } else { t.artists.clone() };
+            Some(tsv_row(&[&t.uri, &t.name, &sub, &cover(i), &t.ms.to_string(), if t.explicit { "1" } else { "" }, section]))
+        }
+        "album" => {
+            let l = parse_link("album", i)?;
+            let by = i["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let year = i["release_date"].as_str().and_then(|d| d.get(..4)).unwrap_or("");
+            let what = if i["album_type"] == "single" { "Single" } else if i["album_type"] == "compilation" { "Compilation" } else { "Album" };
+            let sub = if with_kind { format!("{what} · {by}") } else { by };
+            Some(tsv_row(&[&l.uri, &l.name, &sub, &cover(i), "0", "", section, "", year]))
+        }
+        "artist" => {
+            let l = parse_link("artist", i)?;
+            Some(tsv_row(&[&l.uri, &l.name, "Artist", &cover(i), "0", "", section]))
+        }
+        "playlist" => {
+            let l = parse_link("playlist", i)?;
+            let owner = i["owner"]["display_name"].as_str().unwrap_or("");
+            let sub = if owner.is_empty() { "Playlist".into() } else { format!("Playlist · {owner}") };
+            Some(tsv_row(&[&l.uri, &l.name, &sub, &cover(i), "0", "", section]))
+        }
+        "show" => {
+            let l = parse_link("show", i)?;
+            let pub_ = i["publisher"].as_str().unwrap_or("");
+            let sub = if pub_.is_empty() { "Podcast".into() } else { format!("Podcast · {pub_}") };
+            Some(tsv_row(&[&l.uri, &l.name, &sub, &cover(i), "0", "", section]))
+        }
+        _ => None,
+    }
+}
+
+fn typed_rows(ty: &str, items: &[Value]) -> Vec<String> {
+    let section = match ty {
+        "track" => "Songs",
+        "album" => "Albums",
+        "artist" => "Artists",
+        "playlist" => "Playlists",
+        "show" => "Podcasts",
+        _ => "Results",
+    };
+    items.iter().filter_map(|i| format_item(ty, i, section, false)).collect()
+}
+
 /// Of the first artist, song and album (in that order of preference on a tie), the one the
 /// words name best; the song when none of them matches.
 fn top_pick(q: &str, names: [Option<&str>; 3]) -> Option<usize> {
@@ -320,7 +557,7 @@ fn mixed_rows(q: &str, v: &Value) -> Vec<String> {
     fn items<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
         v[k]["items"].as_array().map(|a| a.iter().collect()).unwrap_or_default()
     }
-    let (tracks, albums, mut artists) = (items(v, "tracks"), items(v, "albums"), items(v, "artists"));
+    let (tracks, albums, mut artists, playlists) = (items(v, "tracks"), items(v, "albums"), items(v, "artists"), items(v, "playlists"));
     let fame = |i: &Value| i["popularity"].as_u64();
     if let Some(best) = artists.iter().filter_map(|i| fame(i)).max() {
         artists.retain(|i| fame(i).is_none_or(|p| p * 4 >= best));
@@ -345,6 +582,7 @@ fn mixed_rows(q: &str, v: &Value) -> Vec<String> {
     let tracks: Vec<&Value> = tracks.into_iter().filter(|i| fresh("track", i)).collect();
     let albums: Vec<&Value> = albums.into_iter().filter(|i| fresh("album", i)).collect();
     let artists: Vec<&Value> = artists.into_iter().filter(|i| fresh("artist", i)).collect();
+    let playlists: Vec<&Value> = playlists.into_iter().filter(|i| !i.is_null() && fresh("playlist", i)).collect();
 
     let track_row = |i: &Value, section: &str, kind: bool| {
         let t = parse_track(i)?;
@@ -364,15 +602,22 @@ fn mixed_rows(q: &str, v: &Value) -> Vec<String> {
         let l = parse_link("artist", i)?;
         Some(tsv_row(&[&l.uri, &l.name, "Artist", &cover(i), "0", "", section]))
     };
+    let playlist_row = |i: &Value, section: &str| {
+        let l = parse_link("playlist", i)?;
+        let owner = i["owner"]["display_name"].as_str().unwrap_or("");
+        let sub = if owner.is_empty() { "Playlist".into() } else { format!("Playlist · {owner}") };
+        Some(tsv_row(&[&l.uri, &l.name, &sub, &cover(i), "0", "", section]))
+    };
     let mut rows = vec![];
     rows.extend(top.and_then(|(kind, i)| match kind {
         "artist" => artist_row(i, "Top result"),
         "track" => track_row(i, "Top result", true),
         _ => album_row(i, "Top result", true),
     }));
-    rows.extend(tracks.iter().take(3).filter_map(|i| track_row(i, "Songs", false)));
-    rows.extend(albums.iter().take(1).filter_map(|i| album_row(i, "Albums", false)));
-    rows.extend(artists.iter().take(1).filter_map(|i| artist_row(i, "Artists")));
+    rows.extend(tracks.iter().take(5).filter_map(|i| track_row(i, "Songs", false)));
+    rows.extend(albums.iter().take(3).filter_map(|i| album_row(i, "Albums", false)));
+    rows.extend(artists.iter().take(2).filter_map(|i| artist_row(i, "Artists")));
+    rows.extend(playlists.iter().take(2).filter_map(|i| playlist_row(i, "Playlists")));
     rows
 }
 
@@ -400,7 +645,11 @@ mod liked_tests {
         let other = link("spotify:album:other", "Album · Someone");
         albums.insert("spotify:track:x".into(), other.clone());
         albums.insert("spotify:track:y".into(), other);
-        let rows = recent_rows(&recent, &albums);
+        // playing, a song goes; its album stays for the others heard from it
+        let first = |now: &str| recent_links(&recent, &albums, Some(now))[0].uri.clone();
+        assert_eq!(first("spotify:track:solo"), "spotify:playlist:p");
+        assert_eq!(recent_links(&recent, &albums, Some("spotify:track:a")).iter().filter(|l| l.uri == "spotify:album:native").count(), 1);
+        let rows = recent_rows(&recent, &albums, None);
         let firsts: Vec<_> = rows.iter().map(|r| r.split('\t').take(3).collect::<Vec<_>>()).collect();
         assert_eq!(firsts, [
             ["spotify:track:solo", "spotify:track:solo", "OneRepublic"],
@@ -410,5 +659,20 @@ mod liked_tests {
             ["spotify:track:y", "spotify:track:y", "OneRepublic"],
         ]);
         assert!(rows.iter().all(|r| r.split('\t').nth(6) == Some("Recent")));
+    }
+
+    #[test]
+    fn parses_search_prefixes_and_spotify_links() {
+        assert_eq!(parse_search_filter("@daft punk"), (Some("artist"), "daft punk"));
+        assert_eq!(parse_search_filter("#chill"), (Some("playlist"), "chill"));
+        assert_eq!(parse_search_filter("a:random access"), (Some("album"), "random access"));
+        assert_eq!(parse_search_filter("p:huberman"), (Some("show"), "huberman"));
+        assert_eq!(parse_search_filter("s:get lucky"), (Some("track"), "get lucky"));
+        assert_eq!(parse_search_filter("daft punk"), (None, "daft punk"));
+
+        assert_eq!(parse_spotify_link("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc"), Some(("track", "4cOdK2wGLETKBW3PvgPWqT".into())));
+        assert_eq!(parse_spotify_link("https://open.spotify.com/intl-en/album/2noRn2Aes5aoNVsU6iWThc"), Some(("album", "2noRn2Aes5aoNVsU6iWThc".into())));
+        assert_eq!(parse_spotify_link("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"), Some(("playlist", "37i9dQZF1DXcBWIGoYBM5M".into())));
+        assert_eq!(parse_spotify_link("not a link"), None);
     }
 }

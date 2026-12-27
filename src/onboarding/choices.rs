@@ -60,6 +60,11 @@ pub fn step() -> Step<String> {
 
     if launcher()? == Some(true) {
         picked.push("⌥Space launcher".into());
+        let menubar = yes("Show what's playing in the menu bar?", now.menubar)?;
+        set_if_changed("menubar", menubar, now.menubar)?;
+        if !menubar {
+            picked.push("menu bar off".into());
+        }
     }
 
     let claude = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude");

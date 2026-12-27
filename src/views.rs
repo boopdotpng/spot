@@ -82,6 +82,19 @@ impl App {
     }
 
     pub fn back(&mut self) {
+        if self.focus == Focus::Playlists {
+            return;
+        }
+        if self.history.is_empty() {
+            if !self.view.key.is_empty() {
+                let sel = self.selected_track().unwrap_or(0);
+                let old = std::mem::replace(&mut self.view, View { loading: false, ..View::new(0, String::new(), "Tracks".into(), Kind::Tracks) });
+                self.ahead.push((old, sel));
+            }
+            self.find = None;
+            self.focus = Focus::Playlists;
+            return;
+        }
         self.step(false);
     }
 
@@ -298,18 +311,44 @@ impl App {
         }
     }
 
-    /// What goto album/artist acts on: the highlighted song, else the one playing.
+    /// What goto album/artist/like/picker acts on: the highlighted song (including a search's top
+    /// result song), else the one playing.
     pub fn target_track(&self) -> Option<Track> {
-        if self.focus == Focus::Tracks
-            && self.view.kind == Kind::Tracks
-            && let Some(t) = self.selected_track().and_then(|i| self.view.tracks.get(i))
-        {
-            return Some(t.clone());
+        if self.focus == Focus::Tracks && self.view.kind == Kind::Tracks {
+            if let Some(i) = self.selected_track() {
+                if let Some(t) = self.view.tracks.get(i) {
+                    return Some(t.clone());
+                }
+                if self.view.info.is_some()
+                    && let Some((Section::Top, _)) = self.card_at(i)
+                    && let Some(t) = self.view.hit.as_ref().and_then(|h| h.song.as_ref())
+                {
+                    return Some(t.clone());
+                }
+            }
         }
         self.now().cloned()
     }
 
+    /// Highlighted card on an overview page, if the cursor is on one (not on a song row).
+    fn selected_card(&self) -> Option<(Section, Link)> {
+        if self.focus != Focus::Tracks || self.view.info.is_none() {
+            return None;
+        }
+        let i = self.selected_track()?;
+        (i >= self.view.tracks.len()).then(|| self.card_at(i)).flatten()
+    }
+
     pub fn goto_album(&mut self) {
+        if let Some((s, l)) = self.selected_card() {
+            if l.uri.starts_with("spotify:album:") {
+                let by = self.release_by(&l);
+                return self.open_album(l.uri, l.name, by);
+            }
+            if s != Section::Top || self.view.hit.as_ref().and_then(|h| h.song.as_ref()).is_none() {
+                return self.flash("not a song or album");
+            }
+        }
         let Some(t) = self.target_track() else { return };
         if t.is_episode() {
             return self.goto_show(t);
@@ -319,6 +358,14 @@ impl App {
     }
 
     pub fn goto_artist(&mut self) {
+        if let Some((s, l)) = self.selected_card() {
+            if l.uri.starts_with("spotify:artist:") {
+                return self.open_artist(l.uri, l.name);
+            }
+            if s != Section::Top || self.view.hit.as_ref().and_then(|h| h.song.as_ref()).is_none() {
+                return self.flash("not a song or artist");
+            }
+        }
         let Some(t) = self.target_track() else { return };
         if t.is_episode() {
             return self.goto_show(t);
@@ -329,6 +376,11 @@ impl App {
 
     /// `R`: the highlighted song's radio (or the playing one's, from the sidebar).
     pub fn goto_radio(&mut self) {
+        if let Some((s, _)) = self.selected_card()
+            && (s != Section::Top || self.view.hit.as_ref().and_then(|h| h.song.as_ref()).is_none())
+        {
+            return self.flash("R starts radio for a song");
+        }
         let Some(t) = self.target_track() else { return };
         if t.is_episode() {
             return self.flash("episodes have no radio");
@@ -347,11 +399,22 @@ impl App {
         });
     }
 
-    /// `y`: the highlighted song's link (or the playing one's) onto the clipboard, or shown
-    /// when there's no clipboard to put it on (over ssh).
+    /// `y`: the highlighted item's link (card, wall item, song, or playing song) onto the
+    /// clipboard, or shown when there's no clipboard to put it on (over ssh).
     pub fn copy_link(&mut self) {
-        let Some(t) = self.target_track() else { return };
-        let Some((kind, id)) = t.uri.strip_prefix("spotify:").and_then(|r| r.split_once(':')) else { return };
+        let uri = if self.focus == Focus::Playlists {
+            self.wall_uri().filter(|u| u.starts_with("spotify:")).or_else(|| self.now().map(|t| t.uri.clone()))
+        } else if let Some((_, l)) = self.selected_card() {
+            Some(l.uri)
+        } else if self.view.kind != Kind::Tracks {
+            self.selected_track().and_then(|i| self.view.links.get(i)).map(|l| l.uri.clone())
+        } else {
+            self.target_track().map(|t| t.uri)
+        };
+        let Some(uri) = uri else { return };
+        let Some((kind, id)) = uri.strip_prefix("spotify:").and_then(|r| r.split_once(':')) else {
+            return self.flash("no Spotify link for this item");
+        };
         let link = format!("https://open.spotify.com/{kind}/{id}");
         self.flash(if copy(&link) { "link copied".into() } else { link });
     }
@@ -438,6 +501,14 @@ impl App {
     }
 
     pub fn close_find(&mut self) {
+        if self.focus == Focus::Playlists {
+            let keep = self.wall_selected();
+            self.find = None;
+            if let Some(i) = keep {
+                self.wall_pick(i);
+            }
+            return;
+        }
         let orig = self.selected_track();
         self.find = None;
         self.tr_state.select(orig.or(Some(0)));
@@ -469,7 +540,48 @@ impl App {
         }
     }
 
+    /// Page up (`dir < 0`) or down (`dir > 0`) respecting wall rows and visual overview order.
+    pub fn page_move(&mut self, dir: isize) {
+        if self.focus == Focus::Playlists {
+            return self.wall_page(dir * 3);
+        }
+        if self.view.info.is_some() {
+            for _ in 0..8 {
+                if self.grid_move(0, dir).is_none() {
+                    break;
+                }
+            }
+            return;
+        }
+        self.move_sel(dir * 15);
+    }
+
+    /// Jump to top (`end = false`) or bottom (`end = true`) respecting wall & visual overview order.
+    pub fn jump_end(&mut self, end: bool) {
+        if self.focus == Focus::Playlists {
+            return self.wall_jump(if end { 1 } else { -1 });
+        }
+        if self.view.info.is_some() {
+            let order = self.overview_order();
+            if let Some(&to) = if end { order.last() } else { order.first() } {
+                self.tr_state.select(Some(to));
+            }
+            return;
+        }
+        self.move_sel(if end { isize::MAX / 2 } else { isize::MIN / 2 });
+    }
+
     pub fn move_to_middle(&mut self) {
+        if self.focus == Focus::Playlists {
+            return self.wall_jump(0);
+        }
+        if self.view.info.is_some() {
+            let order = self.overview_order();
+            if let Some(&to) = order.get(order.len() / 2) {
+                self.tr_state.select(Some(to));
+            }
+            return;
+        }
         let (len, cur) = self.focused_rows();
         self.move_sel((len / 2) as isize - cur.unwrap_or(0) as isize);
     }
