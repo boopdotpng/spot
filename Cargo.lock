@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "spot"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "block2",
  "cpal",

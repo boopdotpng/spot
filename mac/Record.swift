@@ -82,9 +82,9 @@ final class AmbientLight {
     private var baseAlphas: [Float] = [0.60, 0.50, 0.44]
 
     private static let sizes: [CGSize] = [
-        CGSize(width: 450, height: 330),
-        CGSize(width: 400, height: 300),
-        CGSize(width: 380, height: 290),
+        CGSize(width: 360, height: 300),
+        CGSize(width: 320, height: 270),
+        CGSize(width: 300, height: 260),
     ]
     private static let stops: [CGFloat] = [1.0, 0.72, 0.40, 0.16, 0.04, 0.0]
     private static let locations: [NSNumber] = [0, 0.24, 0.48, 0.70, 0.88, 1]
@@ -232,7 +232,7 @@ final class AmbientLight {
 /// Scales smoothly between hero, banner, and footer sizes.
 @MainActor
 final class Artwork {
-    static let side: CGFloat = 80
+    static let side: CGFloat = 76
     let root = CALayer()
     private let halo = CAGradientLayer()
     private let shade = CALayer()
@@ -304,10 +304,10 @@ final class Artwork {
 /// footer shows the focused item's full title). Tabs above flip between Recent and Playlists.
 @MainActor
 final class Shelf {
-    nonisolated static let side: CGFloat = 82
-    static let gap: CGFloat = 14
+    nonisolated static let side: CGFloat = 78
+    static let gap: CGFloat = 12
     static let pitch: CGFloat = side + gap
-    static let lead: CGFloat = 22  // left inset of the first cover
+    static let lead: CGFloat = 18  // left inset of the first cover
 
     let root = CALayer()
     private let rail = CALayer()
@@ -360,7 +360,7 @@ final class Shelf {
     }
 
     /// Top Y of the single cover row.
-    func coverTop(_ s: Int = 0) -> CGFloat { shelfTop + 39 }
+    func coverTop(_ s: Int = 0) -> CGFloat { shelfTop + 37 }
 
     /// Center Y of the cover square.
     func centerY(_ s: Int = 0) -> CGFloat { coverTop(s) + Shelf.side / 2 }

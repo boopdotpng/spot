@@ -6,23 +6,22 @@ import AppKit
 
 // MARK: sizes
 
-let width: CGFloat = 580  // the card's
+let width: CGFloat = 440  // the card's
 let margin: CGFloat = 34  // around the card, for its shadow
-let height: CGFloat = 336 + 2 * margin
-let corner: CGFloat = 22
-let barH: CGFloat = 46
-let footH: CGFloat = 46
+let height: CGFloat = 328 + 2 * margin
+let corner: CGFloat = 20
+let barH: CGFloat = 44
+let footH: CGFloat = 44
 let footTop = height - 2 * margin - footH
-let shelfTop: CGFloat = 152  // home: compact hero above, single clean cover shelf under
-let heroRect = CGRect(x: 22, y: 58, width: 80, height: 80)
-let heroX: CGFloat = 118
-let bannerH: CGFloat = 56  // compact header banner inside an album, playlist, artist, queue, or ⌘P
-let bannerArtRect = CGRect(x: 22, y: barH + 7, width: 42, height: 42)
-let listX: CGFloat = 12
-let gridGap: CGFloat = 8
-let hitH: CGFloat = 36
+let shelfTop: CGFloat = 146  // home: compact hero above, single clean cover shelf under
+let heroRect = CGRect(x: 18, y: 56, width: 76, height: 76)
+let heroX: CGFloat = 108
+let bannerH: CGFloat = 54  // compact header banner inside an album, playlist, artist, queue, or ⌘P
+let bannerArtRect = CGRect(x: 18, y: barH + 7, width: 40, height: 40)
+let listX: CGFloat = 10
+let hitH: CGFloat = 34
 let headH: CGFloat = 20
-let thumb: CGFloat = 28
+let thumb: CGFloat = 26
 let recentRows = 30
 
 // MARK: views
@@ -160,7 +159,7 @@ final class Card: NSView {
     var listRoom: CGFloat { footTop - listTop - 4 }
 
     var bannerPlayRect: NSRect {
-        NSRect(x: width - 22 - 68, y: barH + (bannerH - 26) / 2, width: 68, height: 26)
+        NSRect(x: width - 18 - 62, y: barH + (bannerH - 24) / 2, width: 62, height: 24)
     }
 
     /// Pill tabs above the single Home shelf (`recent` / `playlists`).
@@ -191,7 +190,7 @@ final class Card: NSView {
         over.isHidden = help
 
         // playing artwork: hero on home, compact thumb at footer elsewhere
-        let mini = CGRect(x: 18, y: footTop + 8, width: 30, height: 30)
+        let mini = CGRect(x: 14, y: footTop + 8, width: 28, height: 28)
         playing.place(home ? heroRect : mini, animated: animated)
         playing.show(l.now?.cover ?? "", l.now.flatMap { l.covers.image($0.cover, .big) }, blank: blank, round: false, dark: dark, animated: animated)
         ease2(playing.root, help ? 0 : (home || l.now != nil ? 1 : 0), animated ? 0.15 : 0)
@@ -278,14 +277,14 @@ final class Card: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let r = l.home ? CGRect(x: heroX, y: 90, width: width - 22 - heroX, height: 3.5) : CGRect(x: 0, y: footTop, width: width, height: 2)
+        let r = l.home ? CGRect(x: heroX, y: 86, width: width - 18 - heroX, height: 3.5) : CGRect(x: 0, y: footTop, width: width, height: 2)
         progress.root.isHidden = l.now == nil || l.showHelp
         progress.color(accent, ink: ink(1))
         let at = scrub ?? l.now?.ratio ?? 0
         let left = l.now.flatMap { n in n.playing && scrub == nil && !l.closed ? Double(n.len) / 1000 * Double(1 - at) : nil }
         progress.run(r, at: at, left: left, held: spot == .progress || scrub != nil)
         progress.time.root.isHidden = !l.home || l.showHelp
-        progress.time.root.position = CGPoint(x: heroX, y: 96)
+        progress.time.root.position = CGPoint(x: heroX, y: 92)
         progress.time.ink(ink(2))
         tick()
     }
@@ -299,14 +298,14 @@ final class Card: NSView {
 
     var buttons: [(NSRect, String)] {
         if launcher?.home ?? true {
-            let y: CGFloat = 123
+            let y: CGFloat = 118
             func at(_ x: CGFloat, _ r: CGFloat) -> NSRect { NSRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r) }
-            return [(at(heroX + 12, 13), "prev"), (at(heroX + 45, 15), "play"), (at(heroX + 78, 13), "next"),
-                    (at(width - 22 - 102, 13), "shuffle"), (at(width - 22 - 70, 13), "repeat"),
-                    (at(width - 22 - 38, 13), "like"), (at(width - 22 - 10, 13), "queue")]
+            return [(at(heroX + 10, 12.5), "prev"), (at(heroX + 41, 14.5), "play"), (at(heroX + 72, 12.5), "next"),
+                    (at(width - 18 - 94, 12.5), "shuffle"), (at(width - 18 - 66, 12.5), "repeat"),
+                    (at(width - 18 - 38, 12.5), "like"), (at(width - 18 - 10, 12.5), "queue")]
         }
         return ["queue", "like", "repeat", "shuffle", "next", "play", "prev"].enumerated().map { i, k in
-            (NSRect(x: width - 14 - 27 * CGFloat(i + 1), y: footTop + footH / 2 - 13, width: 26, height: 26), k)
+            (NSRect(x: width - 12 - 25 * CGFloat(i + 1), y: footTop + footH / 2 - 12, width: 24, height: 24), k)
         }
     }
 
@@ -363,20 +362,11 @@ final class Card: NSView {
     func rowRects() -> [(Int, Bool, NSRect)] {
         guard let l = launcher else { return [] }
         var y = listTop
-        var out: [(Int, Bool, NSRect)] = []
-        let fullW = width - 2 * listX
-        let colW = (fullW - gridGap) / 2
-        for row in l.shownRows() {
-            if row.titled { y += headH }
-            for (col, idx) in row.indices.enumerated() {
-                let r = row.full
-                    ? NSRect(x: listX, y: y, width: fullW, height: hitH)
-                    : NSRect(x: listX + CGFloat(col) * (colW + gridGap), y: y, width: colW, height: hitH)
-                out.append((idx, col == 0 && row.titled, r))
-            }
-            y += hitH
+        return l.shown().map { i, titled in
+            if titled { y += headH }
+            defer { y += hitH }
+            return (i, titled, NSRect(x: listX, y: y, width: width - 2 * listX, height: hitH))
         }
-        return out
     }
 
     enum Spot: Equatable { case none, shelfTab(Int), shelf(Int, Bool), row(Int), cover(Int), open(Int), bannerPlay, now, back, progress, button(String), helpToggle, clip }
@@ -384,25 +374,25 @@ final class Card: NSView {
 
     var numbered: Bool { launcher?.inside?.parent.uri.hasPrefix("spotify:album:") ?? false }
 
-    func thumbRect(_ r: NSRect) -> NSRect { NSRect(x: r.minX + (r.width < 340 ? 7 : 10), y: r.midY - thumb / 2, width: thumb, height: thumb) }
-    func chevronRect(_ r: NSRect) -> NSRect { NSRect(x: r.maxX - (r.width < 340 ? 22 : 30), y: r.minY, width: r.width < 340 ? 22 : 30, height: r.height) }
+    func thumbRect(_ r: NSRect) -> NSRect { NSRect(x: r.minX + 8, y: r.midY - thumb / 2, width: thumb, height: thumb) }
+    func chevronRect(_ r: NSRect) -> NSRect { NSRect(x: r.maxX - 26, y: r.minY, width: 26, height: r.height) }
 
     private func nowRects(_ l: Launcher) -> [NSRect] {
         guard let n = l.now, l.adding == nil, !l.showHelp else { return [] }
         func wide(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
         if l.home {
-            let w = width - 22 - heroX
-            return [heroRect, NSRect(x: heroX, y: 56, width: w, height: 28)]
+            let w = width - 18 - heroX
+            return [heroRect, NSRect(x: heroX, y: 54, width: w, height: 28)]
         }
-        let words = max(wide(n.name, .systemFont(ofSize: 12.5, weight: .semibold)), wide(n.artists, .systemFont(ofSize: 11)))
-        return [NSRect(x: 18, y: footTop + 6, width: min(58 + words, buttons.last!.0.minX - 10) - 18, height: 34)]
+        let words = max(wide(n.name, .systemFont(ofSize: 12, weight: .semibold)), wide(n.artists, .systemFont(ofSize: 10.5)))
+        return [NSRect(x: 14, y: footTop + 6, width: min(50 + words, buttons.last!.0.minX - 8) - 14, height: 32)]
     }
 
     var clipPillRect: NSRect {
         guard let h = launcher?.clipboardHit, launcher?.home ?? false else { return .zero }
         let label = "link: \(h.name)"
-        let w = min(ceil((label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width) + 32, 190)
-        return NSRect(x: width - 16 - w, y: (barH - 24) / 2, width: w, height: 24)
+        let w = min(ceil((label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium)]).width) + 28, 150)
+        return NSRect(x: width - 14 - w, y: (barH - 22) / 2, width: w, height: 22)
     }
 
     func spot(at p: NSPoint) -> Spot {
@@ -635,9 +625,9 @@ final class Card: NSView {
         guard let l = launcher else { return }
         // top bar icon, optional filter/clipboard badge, & subtle divider
         if l.header != nil || l.showHelp {
-            drawCentered(symbol("chevron.left", 15, .semibold, ink(spot == .back ? 1 : 2)), at: NSPoint(x: 28, y: barH / 2 + 0.5))
+            drawCentered(symbol("chevron.left", 14.5, .semibold, ink(spot == .back ? 1 : 2)), at: NSPoint(x: 24, y: barH / 2 + 0.5))
         } else {
-            drawCentered(symbol("magnifyingglass", 15.5, .medium, l.busy ? accent : ink(2)), at: NSPoint(x: 28, y: barH / 2 + 0.5))
+            drawCentered(symbol("magnifyingglass", 14.5, .medium, l.busy ? accent : ink(2)), at: NSPoint(x: 24, y: barH / 2 + 0.5))
         }
         if !l.showHelp && l.inside == nil && l.adding == nil {
             if let f = searchFilterInfo(l.query) {
@@ -681,43 +671,43 @@ final class Card: NSView {
 
     /// Home hero: single-line title on the left, artist link on the right, scrubber + controls under.
     private func drawHero(_ l: Launcher) {
-        let maxW = width - 22 - heroX
+        let maxW = width - 18 - heroX
         guard let n = l.now else {
-            draw("nothing playing", at: NSRect(x: heroX, y: 74, width: maxW, height: 22), size: 18, weight: .bold, color: ink(1))
-            draw(l.note == nil ? "pick a cover below, or type to search spotify." : "starting spot…", at: NSRect(x: heroX, y: 100, width: maxW, height: 18), size: 12.5, weight: .regular, color: ink(2))
+            draw("nothing playing", at: NSRect(x: heroX, y: 70, width: maxW, height: 21), size: 17, weight: .bold, color: ink(1))
+            draw(l.note == nil ? "pick a cover below, or type to search." : "starting spot…", at: NSRect(x: heroX, y: 94, width: maxW, height: 17), size: 12, weight: .regular, color: ink(2))
             return
         }
         let hot = spot == .now, opens = n.hit?.opens ?? false
-        let rightEdge = width - 22
-        let chevW: CGFloat = opens ? 13 : 0
-        let capW: CGFloat = (opens && hot) ? capWidth("⌘o") + 6 : 0
-        let artistFont = NSFont.systemFont(ofSize: 13, weight: .medium)
-        let titleFont = NSFont.systemFont(ofSize: 18, weight: .bold)
+        let rightEdge = width - 18
+        let chevW: CGFloat = opens ? 12 : 0
+        let capW: CGFloat = (opens && hot) ? capWidth("⌘o") + 5 : 0
+        let artistFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let titleFont = NSFont.systemFont(ofSize: 17, weight: .bold)
         let artistNat = ceil((n.artists as NSString).size(withAttributes: [.font: artistFont]).width)
         let titleNat = ceil((n.name as NSString).size(withAttributes: [.font: titleFont]).width)
-        let gap: CGFloat = 14
+        let gap: CGFloat = 12
         let artistSpace: CGFloat
         if titleNat + gap + artistNat + chevW + capW <= maxW {
             artistSpace = artistNat
         } else {
-            artistSpace = min(artistNat, max(70, maxW * 0.38 - chevW - capW))
+            artistSpace = min(artistNat, max(64, maxW * 0.36 - chevW - capW))
         }
-        let titleW = max(80, maxW - gap - artistSpace - chevW - capW)
-        draw(n.name, at: NSRect(x: heroX, y: 58, width: titleW, height: 23), size: 18, weight: .bold, color: ink(1))
+        let titleW = max(72, maxW - gap - artistSpace - chevW - capW)
+        draw(n.name, at: NSRect(x: heroX, y: 56, width: titleW, height: 22), size: 17, weight: .bold, color: ink(1))
 
         let artistRight = rightEdge - chevW
-        draw(n.artists, at: NSRect(x: artistRight - artistSpace, y: 62, width: artistSpace, height: 17), size: 13, weight: .medium, color: ink(hot ? 1 : 2), align: .right)
+        draw(n.artists, at: NSRect(x: artistRight - artistSpace, y: 59.5, width: artistSpace, height: 16), size: 12.5, weight: .medium, color: ink(hot ? 1 : 2), align: .right)
         if opens {
-            drawCentered(symbol("chevron.right", 9.5, .semibold, ink(hot ? 1 : 3)), at: NSPoint(x: rightEdge - 4, y: 70.5))
-            if hot { drawCap("⌘o", right: artistRight - artistSpace - 6, midY: 70.5) }
+            drawCentered(symbol("chevron.right", 9, .semibold, ink(hot ? 1 : 3)), at: NSPoint(x: rightEdge - 4, y: 67.5))
+            if hot { drawCap("⌘o", right: artistRight - artistSpace - 5, midY: 67.5) }
         }
 
-        draw(mmss(n.len), at: NSRect(x: rightEdge - 54, y: 95.5, width: 54, height: 14), size: 10.5, weight: .medium, color: ink(2), align: .right, mono: true)
+        draw(mmss(n.len), at: NSRect(x: rightEdge - 50, y: 91.5, width: 50, height: 14), size: 10.5, weight: .medium, color: ink(2), align: .right, mono: true)
         accent.setFill()
         NSBezierPath(ovalIn: buttons.first { $0.1 == "play" }!.0).fill()
     }
 
-    /// Clean AppKit-drawn tab pills (`Recent` / `Playlists`) above the single cover shelf.
+    /// Clean AppKit-drawn tab pills (`recent` / `playlists`) above the single cover shelf.
     private func drawHomeTabs(_ l: Launcher) {
         let tabs = shelfTabRects(l)
         guard !tabs.isEmpty else { return }
@@ -737,44 +727,43 @@ final class Card: NSView {
     private func drawHomeFooter(_ l: Launcher) {
         drawHairline(y: footTop)
         let mid = footTop + footH / 2
-        var x = width - 18
-        x = drawKey("⌘/", "keys", right: x, midY: mid, highlight: spot == .helpToggle) - 11
-        x = drawKey("⌥⏎", "open", right: x, midY: mid) - 11
-        x = drawKey("⌘⏎", "queue", right: x, midY: mid) - 11
-        x = drawKey("⏎", "play", right: x, midY: mid) - 14
+        var x = width - 14
+        x = drawKey("⌘/", "keys", right: x, midY: mid, highlight: spot == .helpToggle) - 9
+        x = drawKey("⌘⏎", "queue", right: x, midY: mid) - 9
+        x = drawKey("⏎", "play", right: x, midY: mid) - 12
 
         let i = hoverRow(spot) ?? l.picked
         guard l.results.indices.contains(i) else { return }
         let h = l.results[i]
-        let left: CGFloat = 22
+        let left: CGFloat = 18
         let w = x - left
         guard w > 40 else { return }
-        draw(h.name, at: NSRect(x: left, y: footTop + 7, width: w, height: 16), size: 12.5, weight: .semibold, color: ink(1))
+        draw(h.name, at: NSRect(x: left, y: footTop + 6.5, width: w, height: 16), size: 12, weight: .semibold, color: ink(1))
         let kind = h.kind.lowercased()
         let detail = h.by.isEmpty ? kind : "\(kind) · \(h.by)"
-        draw(detail, at: NSRect(x: left, y: footTop + 24, width: w, height: 14), size: 11, weight: .regular, color: ink(2))
+        draw(detail, at: NSRect(x: left, y: footTop + 23, width: w, height: 14), size: 10.5, weight: .regular, color: ink(2))
     }
 
     /// Compact top banner inside an album, playlist, artist, song, Up Next, or ⌘P view.
     private func drawBanner(_ l: Launcher, _ h: Hit) {
         drawHairline(y: barH + bannerH)
-        let textX: CGFloat = h.isQueue ? 22 : 78
+        let textX: CGFloat = h.isQueue ? 18 : 70
         let hasPlayBtn = l.adding == nil && !h.isQueue && !h.isTrack
-        let rightLimit = hasPlayBtn ? bannerPlayRect.minX - 12 : width - 22
+        let rightLimit = hasPlayBtn ? bannerPlayRect.minX - 10 : width - 18
         let w = rightLimit - textX
 
         if h.isQueue {
-            draw("up next", at: NSRect(x: textX, y: barH + 9, width: w, height: 20), size: 15.5, weight: .bold, color: ink(1))
+            draw("up next", at: NSRect(x: textX, y: barH + 8, width: w, height: 19), size: 15, weight: .bold, color: ink(1))
             let queuedCount = l.listed.filter { $0.section == "Queued" }.count
-            let sub = queuedCount > 0 ? "\(queuedCount) queued · ⏎ jump · ⌥↑↓ reorder · ⌘⌫ remove" : "⏎ jump to song · esc back"
-            draw(sub, at: NSRect(x: textX, y: barH + 31, width: w, height: 15), size: 11.5, weight: .regular, color: ink(2))
+            let sub = queuedCount > 0 ? "\(queuedCount) queued · ⏎ jump · ⌥↑↓ move · ⌘⌫ drop" : "⏎ jump to song · esc back"
+            draw(sub, at: NSRect(x: textX, y: barH + 29, width: w, height: 14), size: 11, weight: .regular, color: ink(2))
             return
         }
 
-        draw(h.name, at: NSRect(x: textX, y: barH + 9, width: w, height: 20), size: 15.5, weight: .semibold, color: ink(1))
+        draw(h.name, at: NSRect(x: textX, y: barH + 8, width: w, height: 19), size: 15, weight: .semibold, color: ink(1))
         var parts: [String] = []
         if l.adding != nil {
-            parts.append("space or ⏎ toggles playlist · esc done")
+            parts.append("space or ⏎ toggles · esc done")
         } else {
             let by = h.by.isEmpty && h.uri.hasPrefix("spotify:album:") && l.inside != nil ? (l.listed.first?.sub ?? "") : h.by
             if h.isTrack {
@@ -791,7 +780,7 @@ final class Card: NSView {
                 parts.append("\(songs.count) song\(songs.count == 1 ? "" : "s"), \(dur)")
             }
         }
-        draw(parts.joined(separator: " · "), at: NSRect(x: textX, y: barH + 31, width: w, height: 15), size: 11.5, weight: .regular, color: ink(2))
+        draw(parts.joined(separator: " · "), at: NSRect(x: textX, y: barH + 29, width: w, height: 14), size: 11, weight: .regular, color: ink(2))
 
         if hasPlayBtn {
             let r = bannerPlayRect
@@ -799,8 +788,8 @@ final class Card: NSView {
             accent.withAlphaComponent(spot == .bannerPlay ? 1.0 : 0.88).setFill()
             pill.fill()
             let fg: NSColor = dark ? NSColor(white: 0.06, alpha: 1) : .white
-            drawCentered(symbol("play.fill", 10, .bold, fg), at: NSPoint(x: r.minX + 18, y: r.midY))
-            draw("play", at: NSRect(x: r.minX + 27, y: r.midY - 7.5, width: r.width - 31, height: 15), size: 12, weight: .semibold, color: fg)
+            drawCentered(symbol("play.fill", 9.5, .bold, fg), at: NSPoint(x: r.minX + 16, y: r.midY))
+            draw("play", at: NSRect(x: r.minX + 24, y: r.midY - 7, width: r.width - 28, height: 14), size: 11.5, weight: .semibold, color: fg)
         }
     }
 
@@ -827,85 +816,65 @@ final class Card: NSView {
 
     private func drawRows(_ l: Launcher) {
         let rects = rowRects()
-        let visRank = Dictionary(uniqueKeysWithValues: rects.map(\.0).sorted().enumerated().map { ($0.element, $0.offset) })
-        for (i, titled, r) in rects {
-            let visIdx = visRank[i] ?? 99
+        for (visIdx, (i, titled, r)) in rects.enumerated() {
             let h = l.results[i]
-            let compact = r.width < 340
             if titled {
                 let sec = h.section.hasPrefix("Next from ") ? "next from " + h.section.dropFirst("Next from ".count) : h.section.lowercased()
-                draw(sec, at: NSRect(x: listX + 8, y: r.minY - headH + 4, width: width - 2 * listX - 16, height: 15), size: 11, weight: .semibold, color: ink(2))
+                draw(sec, at: NSRect(x: r.minX + 8, y: r.minY - headH + 4, width: r.width - 16, height: 14), size: 11, weight: .semibold, color: ink(2))
             }
             let on = i == l.picked, hot = i == hoverRow(spot)
             let t = thumbRect(r)
             if numbered {
-                draw(h.number > 0 ? "\(h.number)" : "", at: t.offsetBy(dx: 0, dy: 6.5), size: 12, weight: .medium, color: ink(on ? 1 : 3), align: .center, mono: true)
+                draw(h.number > 0 ? "\(h.number)" : "", at: t.offsetBy(dx: 0, dy: 5.5), size: 12, weight: .medium, color: ink(on ? 1 : 3), align: .center, mono: true)
             } else {
                 drawThumb(l.covers.image(h.art, .row), in: t, round: h.round)
                 if hot && l.adding == nil {
                     let rad = h.round ? t.width / 2 : 5
                     NSColor.black.withAlphaComponent(spot == .cover(i) ? 0.68 : 0.42).setFill()
                     NSBezierPath(roundedRect: t, xRadius: rad, yRadius: rad).fill()
-                    drawCentered(symbol("play.fill", 11, .bold, .white), at: NSPoint(x: t.midX + 1, y: t.midY))
+                    drawCentered(symbol("play.fill", 10.5, .bold, .white), at: NSPoint(x: t.midX + 1, y: t.midY))
                 }
             }
-            var right = r.maxX - (compact ? 8 : 12)
+            var right = r.maxX - 10
             if let a = l.adding {
                 if a.has?.contains(h.uri) ?? false {
                     drawCentered(symbol("checkmark.circle.fill", 14.5, .semibold, dark ? .black : .white, accent), at: NSPoint(x: right - 7, y: r.midY))
                 } else {
                     drawCentered(symbol("circle", 14.5, .regular, ink(3)), at: NSPoint(x: right - 7, y: r.midY))
                 }
-                right -= compact ? 22 : 26
-            } else if compact {
-                let showChev = (on || hot) && h.opens
-                if showChev {
-                    drawCentered(symbol("chevron.right", 10, .semibold, ink(spot == .open(i) ? 1 : 2)), at: NSPoint(x: right - 4, y: r.midY))
-                    right -= 13
-                } else if visIdx < 9 {
-                    draw("⌘\(visIdx + 1)", at: NSRect(x: right - 22, y: r.midY - 6.5, width: 22, height: 13), size: 10, weight: .medium, color: ink(on ? 2 : 3), align: .right, mono: true)
-                    right -= 25
-                }
+                right -= 22
             } else {
                 if (on || hot) && h.opens {
-                    drawCentered(symbol("chevron.right", 11, .semibold, ink(spot == .open(i) ? 1 : 2)), at: NSPoint(x: right - 4, y: r.midY))
+                    drawCentered(symbol("chevron.right", 10.5, .semibold, ink(spot == .open(i) ? 1 : 2)), at: NSPoint(x: right - 4, y: r.midY))
                 }
-                right -= 18
+                right -= 15
                 if visIdx < 9 {
-                    draw("⌘\(visIdx + 1)", at: NSRect(x: right - 26, y: r.midY - 7, width: 24, height: 14), size: 10.5, weight: .medium, color: ink(on ? 2 : 3), align: .right, mono: true)
-                    right -= 30
+                    draw("⌘\(visIdx + 1)", at: NSRect(x: right - 22, y: r.midY - 6.5, width: 22, height: 13), size: 10, weight: .medium, color: ink(on ? 2 : 3), align: .right, mono: true)
+                    right -= 26
                 }
             }
             if h.song {
-                if h.liked {
-                    drawCentered(symbol("heart.fill", compact ? 9.5 : 10.5, .semibold, accent), at: NSPoint(x: right - 6, y: r.midY))
-                    right -= compact ? 16 : 20
-                } else if !compact {
-                    right -= 20
-                }
+                if h.liked { drawCentered(symbol("heart.fill", 10, .semibold, accent), at: NSPoint(x: right - 6, y: r.midY)) }
+                right -= 18
             }
             if h.ms > 0 {
-                let w: CGFloat = compact ? 34 : 44
-                draw(mmss(h.ms), at: NSRect(x: right - w, y: r.midY - 7.5, width: w, height: 15), size: compact ? 11 : 12, weight: .regular, color: ink(2), align: .right, mono: true)
-                right -= compact ? 38 : 52
+                draw(mmss(h.ms), at: NSRect(x: right - 38, y: r.midY - 7.5, width: 38, height: 15), size: 11.5, weight: .regular, color: ink(2), align: .right, mono: true)
+                right -= 44
             } else if !h.year.isEmpty {
-                let w: CGFloat = compact ? 34 : 44
-                draw(h.year, at: NSRect(x: right - w, y: r.midY - 7.5, width: w, height: 15), size: compact ? 11 : 12, weight: .regular, color: ink(2), align: .right, mono: true)
-                right -= compact ? 38 : 52
+                draw(h.year, at: NSRect(x: right - 38, y: r.midY - 7.5, width: 38, height: 15), size: 11.5, weight: .regular, color: ink(2), align: .right, mono: true)
+                right -= 44
             }
-            let x = t.maxX + (compact ? 9 : 12)
+            let x = t.maxX + 10
             var nameW = right - x
             if h.explicit { nameW -= 16 }
             let rawSub = (numbered && h.sub == l.listed.first?.sub) || l.adding != nil ? "" : h.sub
             let sub = lowerKindPrefix(rawSub)
-            let titleSize: CGFloat = compact ? 12.5 : 13.5
-            let subSize: CGFloat = compact ? 11 : 11.5
-            let used = draw(h.name, at: NSRect(x: x, y: sub.isEmpty ? r.midY - 8.5 : r.minY + 3, width: nameW, height: 17), size: titleSize, weight: .medium, color: ink(1))
-            if h.explicit { drawChip(at: NSPoint(x: x + used + 5, y: sub.isEmpty ? r.midY - 6 : r.minY + 5.5)) }
-            draw(sub, at: NSRect(x: x, y: r.minY + 19.5, width: right - x, height: 14), size: subSize, weight: .regular, color: ink(2))
+            let used = draw(h.name, at: NSRect(x: x, y: sub.isEmpty ? r.midY - 8.5 : r.minY + 2.5, width: nameW, height: 17), size: 13, weight: .medium, color: ink(1))
+            if h.explicit { drawChip(at: NSPoint(x: x + used + 5, y: sub.isEmpty ? r.midY - 6 : r.minY + 5)) }
+            draw(sub, at: NSRect(x: x, y: r.minY + 18.5, width: right - x, height: 14), size: 11, weight: .regular, color: ink(2))
         }
         if l.busy && rects.isEmpty {
-            draw("searching…", at: NSRect(x: 24, y: listTop + 14, width: width - 48, height: 20), size: 13.5, weight: .regular, color: ink(2))
+            draw("searching…", at: NSRect(x: 18, y: listTop + 12, width: width - 36, height: 18), size: 13, weight: .regular, color: ink(2))
         }
     }
 
@@ -945,56 +914,56 @@ final class Card: NSView {
         guard let n = l.now else {
             drawHairline(y: footTop)
             let mid = footTop + footH / 2
-            var x = width - 18
-            x = drawKey("⌘/", "keys", right: x, midY: mid) - 11
-            x = drawKey("⌘⏎", "queue", right: x, midY: mid) - 11
+            var x = width - 14
+            x = drawKey("⌘/", "keys", right: x, midY: mid) - 9
+            x = drawKey("⌘⏎", "queue", right: x, midY: mid) - 9
             _ = drawKey("⏎", "play", right: x, midY: mid)
             return
         }
-        let x: CGFloat = 56, right = buttons.last!.0.minX - 10
-        draw(n.name, at: NSRect(x: x, y: footTop + 7, width: right - x, height: 16), size: 12.5, weight: .semibold, color: ink(1))
-        draw(n.artists, at: NSRect(x: x, y: footTop + 24, width: right - x, height: 14), size: 11, weight: .regular, color: ink(spot == .now ? 1 : 2))
+        let x: CGFloat = 50, right = buttons.last!.0.minX - 8
+        draw(n.name, at: NSRect(x: x, y: footTop + 6.5, width: right - x, height: 16), size: 12, weight: .semibold, color: ink(1))
+        draw(n.artists, at: NSRect(x: x, y: footTop + 23, width: right - x, height: 14), size: 10.5, weight: .regular, color: ink(spot == .now ? 1 : 2))
     }
 
     /// `⌘/`: clean 2-column keyboard reference right inside the card.
     private func drawHelp() {
-        draw("keyboard shortcuts", at: NSRect(x: 20, y: barH + 10, width: 260, height: 20), size: 14.5, weight: .bold, color: ink(1))
-        draw("esc or ⌘/ to close", at: NSRect(x: width - 160, y: barH + 12, width: 140, height: 15), size: 11, weight: .regular, color: ink(2), align: .right)
+        draw("keyboard shortcuts", at: NSRect(x: 16, y: barH + 9, width: 220, height: 19), size: 14, weight: .bold, color: ink(1))
+        draw("esc or ⌘/", at: NSRect(x: width - 100, y: barH + 11, width: 84, height: 14), size: 10.5, weight: .regular, color: ink(2), align: .right)
 
         let leftCol: [(String, String)] = [
-            ("⏎ / ⌘1–9", "play immediately"),
-            ("⇧⏎ / ⌘⏎", "play next / add to queue"),
-            ("⌥⏎ / →", "open album, playlist, or artist"),
-            ("← / ⌘[ / esc", "go back"),
-            ("⌘⌫", "go home (or remove in up next)"),
-            ("⌥↑ / ⌥↓", "reorder queued song in up next"),
-            ("← → / tab", "browse covers / switch shelf"),
-            ("pageup / dn", "jump 5 covers or a page"),
-            ("@ # a: p: s:", "filter search (or paste link)"),
+            ("⏎ / ⌘1–9", "play now"),
+            ("⇧⏎ / ⌘⏎", "play next / queue"),
+            ("⌥⏎ / →", "open item"),
+            ("← / esc", "go back"),
+            ("⌘⌫", "home / dequeue"),
+            ("⌥↑ / ⌥↓", "reorder queue"),
+            ("← → / tab", "browse / shelf"),
+            ("pgup / dn", "jump 5 / page"),
+            ("@ # a: s:", "filter / paste link"),
         ]
         let rightCol: [(String, String)] = [
-            ("space", "play / pause (or toggle in ⌘p)"),
-            ("⌘← / ⌘→", "previous / next song"),
-            ("⌥⌘← / ⌥⌘→", "seek −10s / +10s"),
-            ("⌘− / ⌘+", "volume down / up"),
-            ("⌥⌘s / ⌥⌘r", "toggle shuffle / cycle repeat"),
-            ("⌘l", "like / unlike song"),
+            ("space", "play / pause"),
+            ("⌘← / ⌘→", "prev / next song"),
+            ("⌥⌘← / →", "seek ±10s"),
+            ("⌘− / ⌘+", "volume − / +"),
+            ("⌥⌘s / r", "shuffle / repeat"),
+            ("⌘l", "like / unlike"),
             ("⌘p", "add to playlists"),
-            ("⌘r / ⌘o", "song radio / open now playing"),
-            ("⌘u / ⌘c", "up next queue / copy link"),
+            ("⌘r / ⌘o", "radio / playing"),
+            ("⌘u / ⌘c", "up next / link"),
         ]
         func drawCol(_ items: [(String, String)], x: CGFloat, colW: CGFloat) {
-            var y = barH + 36
+            var y = barH + 34
             for (k, desc) in items {
-                drawCap(k, right: x + 82, midY: y + 9.5)
-                draw(desc, at: NSRect(x: x + 90, y: y + 2.5, width: colW - 90, height: 15), size: 11.5, weight: .regular, color: ink(1))
+                drawCap(k, right: x + 68, midY: y + 9)
+                draw(desc, at: NSRect(x: x + 74, y: y + 2.5, width: colW - 74, height: 14), size: 11, weight: .regular, color: ink(1))
                 y += 22
             }
         }
-        drawCol(leftCol, x: 20, colW: 264)
-        drawCol(rightCol, x: 296, colW: 264)
+        drawCol(leftCol, x: 16, colW: 198)
+        drawCol(rightCol, x: 224, colW: 200)
         drawHairline(y: footTop)
-        draw("⌘w hide · ⌘q quit launcher", at: NSRect(x: 20, y: footTop + 15, width: width - 40, height: 15), size: 11.5, weight: .regular, color: ink(2), align: .center)
+        draw("⌘w hide · ⌘q quit launcher", at: NSRect(x: 16, y: footTop + 14, width: width - 32, height: 15), size: 11, weight: .regular, color: ink(2), align: .center)
     }
 
     private func drawThumb(_ img: CGImage?, in r: NSRect, round: Bool) {

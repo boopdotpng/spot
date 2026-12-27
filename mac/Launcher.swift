@@ -132,11 +132,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         card.wantsLayer = true
         card.launcher = self
         covers.arrived = { [weak self] in self?.card.refresh() }
-        field = Field(frame: NSRect(x: 48, y: (barH - 22) / 2 + 1, width: frame.width - 48 - 20, height: 22))
+        field = Field(frame: NSRect(x: 42, y: (barH - 20) / 2 + 1, width: frame.width - 42 - 16, height: 20))
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 16.5, weight: .regular)
+        field.font = .systemFont(ofSize: 15, weight: .regular)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = self
@@ -213,7 +213,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             hint = "search songs, albums, artists, playlists"
         }
         field.placeholderAttributedString = NSAttributedString(string: hint,
-            attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 16.5)])
+            attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 15)])
     }
 
     func applyColors() {
@@ -530,99 +530,35 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 
     // MARK: moving about
 
-    var useGrid: Bool { !home && !(inside?.parent.isQueue ?? false) }
-
-    /// Partition `results` into visual rows: column-major 2-column chunks (1..5 down the left,
-    /// 6..10 down the right) for multi-item sections so `↓` moves straight down each column instead
-    /// of zig-zagging left/right; full-width rows for solo sections (`top result`, `album`, `radio`)
-    /// and sequential views (`up next`).
-    func allVisualRows() -> [(indices: [Int], titled: Bool, full: Bool)] {
-        var rows: [(indices: [Int], titled: Bool, full: Bool)] = []
-        var i = 0
-        while i < results.count {
-            let sec = results[i].section
-            var end = i + 1
-            while end < results.count && results[end].section == sec { end += 1 }
-            let count = end - i
-            if useGrid && count >= 2 {
-                let cap = max(1, Int((card.listRoom - (sec.isEmpty ? 0 : headH)) / hitH))
-                var j = i
-                while j < end {
-                    let chunk = min(end - j, cap * 2)
-                    let leftRows = (chunk + 1) / 2
-                    for r in 0..<leftRows {
-                        let leftIdx = j + r
-                        let rightIdx = j + leftRows + r
-                        let pair = rightIdx < j + chunk ? [leftIdx, rightIdx] : [leftIdx]
-                        rows.append((pair, !sec.isEmpty && j == i && r == 0, false))
-                    }
-                    j += chunk
-                }
-            } else {
-                for j in i..<end {
-                    rows.append(([j], !sec.isEmpty && j == i, true))
-                }
-            }
-            i = end
-        }
-        return rows
-    }
-
-    func shownRows(from: Int? = nil) -> [(indices: [Int], titled: Bool, full: Bool)] {
-        let all = allVisualRows()
-        guard !all.isEmpty else { return [] }
-        let startIdx = from ?? scroll
-        let startRow = all.firstIndex { $0.indices.contains(startIdx) } ?? 0
+    func shown(from: Int? = nil) -> [(Int, Bool)] {
+        let from = from ?? scroll
         let avail = card.listRoom
         var used: CGFloat = 0
-        var out: [(indices: [Int], titled: Bool, full: Bool)] = []
-        for r in startRow..<all.count {
-            let row = all[r]
-            let firstIdx = row.indices[0]
-            let sec = results[firstIdx].section
-            let titled = !sec.isEmpty && (r == startRow || results[all[r - 1].indices[0]].section != sec)
+        var out: [(Int, Bool)] = []
+        for i in results.indices where i >= from {
+            let s = results[i].section
+            let titled = !s.isEmpty && (i == from || results[i - 1].section != s)
             used += hitH + (titled ? headH : 0)
             if used > avail + 0.5 && !out.isEmpty { break }
-            out.append((row.indices, titled, row.full))
+            out.append((i, titled))
         }
         return out
-    }
-
-    /// Visible items in reading/index order (down column 1, then down column 2), matching `⌘1–⌘9`.
-    func shown(from: Int? = nil) -> [(Int, Bool)] {
-        shownRows(from: from)
-            .flatMap { row in row.indices.enumerated().map { ($0.element, $0.offset == 0 && row.titled) } }
-            .sorted { $0.0 < $1.0 }
     }
 
     func pick(_ i: Int) {
         picked = i
         moved = true
         if home { return card.refresh() }
-        let all = allVisualRows()
-        guard !all.isEmpty, let targetRow = all.firstIndex(where: { $0.indices.contains(i) }) else { return card.refresh() }
-        var curRow = all.firstIndex(where: { $0.indices.contains(scroll) }) ?? 0
-        if targetRow < curRow {
-            scroll = all[targetRow].indices[0]
-        } else {
-            while curRow < targetRow && !shownRows(from: all[curRow].indices[0]).contains(where: { $0.indices.contains(i) }) {
-                curRow += 1
-            }
-            scroll = all[curRow].indices[0]
-        }
+        if i < scroll { scroll = i }
+        while scroll < i, let last = shown().last?.0, last < i { scroll += 1 }
         card.refresh()
     }
 
     func scrollRows(by n: Int) -> Bool {
-        let all = allVisualRows()
-        guard !all.isEmpty else { return false }
-        let curRow = all.firstIndex { $0.indices.contains(scroll) } ?? 0
-        var maxRow = 0
-        while maxRow + 1 < all.count && shownRows(from: all[maxRow].indices[0]).count < all.count - maxRow {
-            maxRow += 1
-        }
-        let toRow = max(0, min(curRow + n, maxRow))
-        let to = all[toRow].indices[0]
+        var most = scroll
+        while let last = shown(from: most).last?.0, last < results.count - 1 { most += 1 }
+        while most > 0, shown(from: most - 1).last?.0 == results.count - 1 { most -= 1 }
+        let to = max(0, min(scroll + n, most))
         guard to != scroll else { return false }
         scroll = to
         card.refresh()

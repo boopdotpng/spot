@@ -9,7 +9,7 @@ cover-lit TUI, and a CLI. Needs Spotify Premium.
 
 <p align="center">
   <img src="assets/launcher-dark.png" width="49%" alt="Spot Launcher home in dark mode" />
-  <img src="assets/launcher-grid.png" width="49%" alt="Spot Launcher two-column album view in light mode" />
+  <img src="assets/launcher-grid.png" width="49%" alt="Spot Launcher artist view in light mode" />
 </p>
 
 <p align="center">
@@ -59,10 +59,9 @@ launcher, `⌥click` plays/pauses, right-click for controls; set `menubar = fals
 
 - **Home:** `←` `→` browse covers, `↑` `↓` or `tab` flip between `recent` and `playlists`, `space`
   plays/pauses.
-- **Search & lists:** two-column grids (`↑` `↓` move down each column), `⌘1`–`⌘9` play any visible
-  item, `⏎` plays, `⇧⏎` plays next, `⌘⏎` queues, `→` opens an album/artist/playlist/song, `←` or
-  `esc` goes back. Filter search with `@artist`, `#playlist`, `a:album`, `s:song`, `p:podcast`, or
-  paste a Spotify link.
+- **Search & lists:** `↑` `↓` move, `⌘1`–`⌘9` play any visible item, `⏎` plays, `⇧⏎` plays next,
+  `⌘⏎` queues, `→` opens an album/artist/playlist/song, `←` or `esc` goes back. Filter search with
+  `@artist`, `#playlist`, `a:album`, `s:song`, `p:podcast`, or paste a Spotify link.
 - **Controls:** `⌘O` open what's playing, `⌘U` Up Next queue (`⌥↑` `⌥↓` reorder, `⌘⌫` remove),
   `⌘L` like, `⌘P` add to playlists, `⌘R` song radio, `⌘←` `⌘→` skip, `⌥⌘←` `⌥⌘→` seek ±10s,
   `⌘−` `⌘+` volume, `⌘/` all shortcuts.
