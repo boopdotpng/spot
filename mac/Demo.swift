@@ -249,6 +249,21 @@ enum Demo {
                 if t == .leftMouseDown { l.card.mouseDown(with: e) } else { l.card.mouseUp(with: e) }
             }
         }
+        /// A trackpad or wheel scroll on the card at x, y from its top left.
+        func scroll(_ x: CGFloat, _ y: CGFloat, dx: Int32, dy: Int32, trackpad: Bool, phase: NSEvent.Phase = []) {
+            let at = NSPoint(x: margin + x, y: height - margin - y)
+            let cg = CGEvent(scrollWheelEvent2Source: nil, units: trackpad ? .pixel : .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)!
+            if let screenH = NSScreen.screens.first?.frame.height {
+                cg.location = CGPoint(x: at.x, y: screenH - at.y)
+            }
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: trackpad ? 1 : 0)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            if trackpad {
+                cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy))
+                cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+            }
+            if let e = NSEvent(cgEvent: cg) { l.card.scrollWheel(with: e) }
+        }
         var tone = ""
         func shoot(_ name: String) {
             guard let img = grab(CGWindowID(l.panel.windowNumber)), let d = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else {
@@ -263,6 +278,17 @@ enum Demo {
             for _ in 0..<50 where l.results.isEmpty { await wait(0.1) }  // a new build's first launch is slow
             await wait(1.6)
             shoot("home")
+            let shelfY = l.card.shelf.coverTop(0) + 30
+            scroll(width / 2, shelfY, dx: -60, dy: 90, trackpad: true, phase: .began)
+            check(abs(l.card.shelf.offset - 60) < 0.5 && !l.card.shelf.hasScrollAnimation, "trackpad horizontal scroll ignores opposite vertical drift and tracks 1:1 (\(l.card.shelf.offset))")
+            scroll(width / 2, shelfY, dx: -120, dy: -40, trackpad: true, phase: .changed)
+            check(abs(l.card.shelf.offset - 180) < 0.5, "trackpad horizontal scroll continues cleanly (\(l.card.shelf.offset))")
+            await wait(0.3)
+            shoot("shelves-scrolled")
+            scroll(width / 2, shelfY, dx: 0, dy: -2, trackpad: false)
+            check(abs(l.card.shelf.offset - 228) < 0.5, "discrete vertical wheel scrolls shelf (\(l.card.shelf.offset))")
+            scroll(width / 2, shelfY, dx: 500, dy: 0, trackpad: true, phase: .began)
+            check(l.card.shelf.offset == 0, "trackpad scroll clamps at left edge (\(l.card.shelf.offset))")
             press(kVK_RightArrow); press(kVK_RightArrow); press(kVK_RightArrow)
             check(l.picked == 3, "→ → → is along the shelf (\(l.picked) of \(l.results.count))")
             await wait(0.5)

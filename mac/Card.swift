@@ -260,6 +260,25 @@ final class Card: NSView {
         if l.opacity != to { ease(l, "opacity", to, secs) }
     }
 
+    private func scrollShelf(at p: NSPoint, animated: Bool) {
+        guard let l = launcher, l.panel != nil else { return }
+        let oldSpot = spot
+        spot = spot(at: p)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let dark = self.dark
+        let blank = blanks[dark] ?? blankCover(dark: dark)
+        blanks[dark] = blank
+        let (h, badge): (Int?, Bool) = if case .shelf(let i, let b) = spot { (i, b) } else { (nil, false) }
+        shelf.set(l.results, shelves: l.shelves, picked: l.picked, moved: false, hover: h, badge: badge, covers: l.covers,
+                  ink1: ink(1), accent: accent, blank: blank, animated: l.panel.isVisible, scrollAnimated: animated && l.panel.isVisible)
+        CATransaction.commit()
+        if spot != oldSpot {
+            (spot == .none ? NSCursor.arrow : NSCursor.pointingHand).set()
+            words.needsDisplay = true
+        }
+    }
+
     func halt() {
         ambient.halt()
         playing.calm()
@@ -591,18 +610,21 @@ final class Card: NSView {
 
     override func scrollWheel(with e: NSEvent) {
         guard let l = launcher, !l.showHelp else { return }
+        if e.phase == .began || e.phase == .mayBegin { (across, scrolled, swiped) = (0, 0, false) }
+        if e.phase == [] && e.momentumPhase == [] { swiped = false }
         if l.home {
+            if swiped { return }
+            let isTrackpad = e.phase != [] || e.momentumPhase != []
+            let raw = isTrackpad ? e.scrollingDeltaX : (e.scrollingDeltaX != 0 ? e.scrollingDeltaX : e.scrollingDeltaY)
             let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 24
-            let d = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY
+            let dx = -raw * k
             let p = convert(e.locationInWindow, from: nil)
-            if d != 0, shelf.scroll(at: p, by: -d * k) {
-                l.moved = false
-                spot = spot(at: p)
-                refresh()
-            }
+            let smoothWheel = !e.hasPreciseScrollingDeltas
+            guard dx != 0, shelf.scroll(at: p, by: dx, animated: smoothWheel) else { return }
+            l.moved = false
+            scrollShelf(at: p, animated: smoothWheel)
             return
         }
-        if e.phase == .began { (across, scrolled, swiped) = (0, 0, false) }
         if e.momentumPhase != [] && swiped { return }
         if e.hasPreciseScrollingDeltas && e.momentumPhase == [] {
             across += e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX

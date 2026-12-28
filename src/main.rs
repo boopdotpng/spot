@@ -224,6 +224,10 @@ fn main() {
 /// The background player (`spot --headless`, which `spot start` and plain `spot` run detached).
 /// Returns only to quit.
 fn player() {
+    // The daemon serves attached terminals over a socket, so a NO_COLOR=1 inherited from whatever
+    // started it (a script, agent, or install.sh) must never suppress crossterm colors or Kitty
+    // image placeholder IDs on terminals that attach later.
+    ratatui::crossterm::style::force_color_output(true);
     // One player at a time: a second would fight the first over the audio session and the
     // resume point. The lock goes when the process does, crash or not.
     let _ = fs::create_dir_all(cache_dir());

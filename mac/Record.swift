@@ -311,6 +311,7 @@ final class Shelf {
 
     let root = CALayer()
     private let rail = CALayer()
+    private let strip = CALayer()
     private var slots: [String: Slot] = [:]
     private var offs: [CGFloat] = [0, 0]
     private var rows: [Range<Int>] = []
@@ -356,8 +357,14 @@ final class Shelf {
         m.colors = [0, 1, 1, 0.06].map { CGColor(gray: 0, alpha: $0) }
         m.locations = [0, 0.015, 0.91, 1]
         rail.mask = m
+        strip.anchorPoint = .zero
+        strip.bounds = root.bounds
+        rail.addSublayer(strip)
         root.addSublayer(rail)
     }
+
+    var offset: CGFloat { rows.indices.contains(active) ? offs[active] : 0 }
+    var hasScrollAnimation: Bool { strip.animation(forKey: "position.x") != nil }
 
     /// Top Y of the single cover row.
     func coverTop(_ s: Int = 0) -> CGFloat { shelfTop + 40 }
@@ -377,13 +384,15 @@ final class Shelf {
         return max(0, Shelf.lead + CGFloat(rows[s].count) * Shelf.pitch - Shelf.gap + Shelf.lead - w)
     }
 
-    func set(_ hits: [Hit], shelves: [Range<Int>], picked: Int, moved: Bool, hover: Int?, badge: Bool, covers: Covers, ink1: NSColor, accent: NSColor, blank: CGImage, animated: Bool) {
+    func set(_ hits: [Hit], shelves: [Range<Int>], picked: Int, moved: Bool, hover: Int?, badge: Bool, covers: Covers, ink1: NSColor, accent: NSColor, blank: CGImage, animated: Bool, scrollAnimated: Bool? = nil) {
         rows = shelves
         self.picked = picked
         guard !shelves.isEmpty else {
             slots.values.forEach { $0.box.removeFromSuperlayer() }
             slots = [:]
             shownShelf = -1
+            strip.removeAnimation(forKey: "position.x")
+            strip.position = .zero
             return
         }
         let s = active
@@ -403,17 +412,31 @@ final class Shelf {
         }
         offs[s] = max(0, min(offs[s], most(s)))
 
+        let animateScroll = (scrollAnimated ?? animated) && animated && !switched && !still
+        let curOff: CGFloat = animateScroll ? -(strip.presentation()?.position.x ?? strip.position.x) : offs[s]
+        let loOff = min(curOff, offs[s])
+        let hiOff = max(curOff, offs[s])
+
+        if animateScroll {
+            glide(strip, "position.x", NSNumber(value: Double(-offs[s])), animated: true, stiffness: 440, damping: 34)
+        } else {
+            strip.removeAnimation(forKey: "position.x")
+            strip.position.x = -offs[s]
+        }
+
         var live = Set<String>()
         for i in 0..<shelves[s].count {
-            let lx = tileX(i, s)
-            guard lx + Shelf.side > -Shelf.pitch, lx < w + Shelf.pitch else { continue }
-            let n = shelves[s].lowerBound + i, h = hits[n], id = "\(s) \(h.uri)"
+            let sx = Shelf.lead + CGFloat(i) * Shelf.pitch
+            guard sx + Shelf.side > loOff - Shelf.pitch, sx < hiOff + w + Shelf.pitch else { continue }
+            let n = shelves[s].lowerBound + i, h = hits[n]
+            let baseId = "\(s) \(h.uri)"
+            let id = live.contains(baseId) ? "\(baseId) #\(i)" : baseId
             live.insert(id)
             let fresh = slots[id] == nil
             let slot = slots[id] ?? Slot()
             if fresh {
                 slots[id] = slot
-                rail.addSublayer(slot.box)
+                strip.addSublayer(slot.box)
             }
             let on = n == picked, hot = n == hover
             let r = h.round ? Shelf.side / 2 : 10
@@ -438,9 +461,19 @@ final class Shelf {
             slot.box.zPosition = on ? 10 : hot ? 5 : 0
 
             let k: CGFloat = on ? 1.06 : hot ? 1.03 : 1.0
-            let pos = CGPoint(x: lx + Shelf.side / 2, y: centerY(s) + (on ? -3 : 0))
-            glide(slot.box, "position", boxed(pos), animated: animated && !fresh && !switched, stiffness: 440, damping: 34)
-            glide(slot.box, "transform", boxed(CATransform3DMakeScale(k, k, 1)), animated: animated && !fresh && !switched, stiffness: 440, damping: 34)
+            let cx = sx + Shelf.side / 2
+            let cy = centerY(s) + (on ? -3 : 0)
+            if fresh || switched || !animated || still {
+                slot.box.removeAnimation(forKey: "position.x")
+                slot.box.removeAnimation(forKey: "position.y")
+                slot.box.removeAnimation(forKey: "transform")
+                slot.box.position = CGPoint(x: cx, y: cy)
+                slot.box.transform = CATransform3DMakeScale(k, k, 1)
+            } else {
+                glide(slot.box, "position.x", NSNumber(value: Double(cx)), animated: true, stiffness: 440, damping: 34)
+                glide(slot.box, "position.y", NSNumber(value: Double(cy)), animated: true, stiffness: 440, damping: 34)
+                glide(slot.box, "transform", boxed(CATransform3DMakeScale(k, k, 1)), animated: true, stiffness: 440, damping: 34)
+            }
             if fresh && switched && animated && !still {
                 slot.box.opacity = 1
                 let f = CABasicAnimation(keyPath: "opacity")
@@ -515,14 +548,28 @@ final class Shelf {
     }
 
     /// Two fingers over the shelf slide it horizontally.
-    func scroll(at p: CGPoint, by dx: CGFloat) -> Bool {
+    func scroll(at p: CGPoint, by dx: CGFloat, animated: Bool = false) -> Bool {
         guard rows.indices.contains(active), p.y >= shelfTop && p.y <= footTop else { return false }
         let s = active
-        offs[s] = max(0, min(offs[s] + dx, most(s)))
+        let hadAnim = !animated && strip.animation(forKey: "position.x") != nil
+        if hadAnim {
+            if let pres = strip.presentation() {
+                offs[s] = max(0, min(-pres.position.x, most(s)))
+            }
+            strip.removeAnimation(forKey: "position.x")
+        }
+        let next = max(0, min(offs[s] + dx, most(s)))
+        guard next != offs[s] || hadAnim else { return false }
+        offs[s] = next
         return true
     }
 
-    func rewind() { offs = [0, 0]; shownShelf = -1 }
+    func rewind() {
+        offs = [0, 0]
+        shownShelf = -1
+        strip.removeAnimation(forKey: "position.x")
+        strip.position = .zero
+    }
 }
 
 // MARK: how far along

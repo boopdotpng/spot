@@ -168,6 +168,7 @@ pub fn launch(say: bool) -> i32 {
     let exe = std::env::current_exe().unwrap_or_else(|_| "spot".into());
     let mut child = match std::process::Command::new(exe)
         .arg("--headless")
+        .env_remove("NO_COLOR")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
