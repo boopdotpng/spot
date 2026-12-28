@@ -40,6 +40,8 @@ brew trust boopdotpng/spot
 brew install --cask spot
 ```
 
+Update anytime with `brew upgrade --cask spot`.
+
 Or build from source (needs [Rust](https://rustup.rs) and `xcode-select --install`):
 
 ```sh
@@ -93,6 +95,6 @@ Press `?` inside the TUI for the full keybinding sheet.
   while keeping its own queue, fades, and Last.fm scrobbling (`connect = false` to disable).
 - **Command line & agents:** drive playback, search, queue, likes, and playlists from scripts via
   `spot help` (Claude Code skill in [docs/skills/spot/SKILL.md](docs/skills/spot/SKILL.md)).
-- **Configuration:** audio quality, normalization, cache size, `fps`, `menubar`, Connect, and
+- **Configuration:** audio quality, normalization, crossfade, cache size, `fps`, `menubar`, Connect, and
   custom themes live in `~/.config/spot/config.toml` — see [docs/config.md](docs/config.md).
 - **Privacy:** tokens and caches stay local in `~/.config/spot` and `~/.cache/spot`.
