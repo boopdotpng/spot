@@ -102,6 +102,7 @@ pub struct View {
     pub order: Vec<usize>,      // the rows, sorted by date added; empty = as listed (see refilter)
     pub info: Option<Arc<ArtistInfo>>, // an artist's overview: `tracks` is its popular songs shown
     pub portrait: Option<String>, // artist pages: theirs, as last seen
+    pub cover: Option<String>,  // external playlists / radios: their own cover art
     pub by: Option<By>,         // an album: whose it is
     pub about: Vec<String>,     // an album: its footer (see Msg::About)
     pub hit: Option<Hit>,       // a search of everything: its top result
@@ -110,7 +111,7 @@ pub struct View {
 
 impl View {
     pub fn new(id: u64, key: String, title: String, kind: Kind) -> Self {
-        View { id, key, title, kind, tracks: Arc::default(), links: vec![], loading: true, artist: None, releases: vec![], filter: Releases::All, want: None, order: vec![], info: None, portrait: None, by: None, about: vec![], hit: None, failed: None }
+        View { id, key, title, kind, tracks: Arc::default(), links: vec![], loading: true, artist: None, releases: vec![], filter: Releases::All, want: None, order: vec![], info: None, portrait: None, cover: None, by: None, about: vec![], hit: None, failed: None }
     }
     pub fn len(&self) -> usize {
         if self.kind == Kind::Tracks { self.tracks.len() } else { self.links.len() }
@@ -175,7 +176,16 @@ pub struct App {
     pub tx: mpsc::Sender<Msg>,
     pub cache: Cache,
     pub sess: tokio::sync::watch::Sender<Option<Session>>, // None while connecting
-    pub player: Arc<Player>,
+    pub players: [Arc<Player>; 2],
+    pub active: usize,              // the deck playing `cur` (0 or 1)
+    pub fading: Option<usize>,      // the other deck while it's fading out in a crossfade
+    pub fade_until: Option<Instant>, // fallback deadline to stop the fading deck
+    pub fade_left: Option<Duration>, // remaining fade deadline saved while paused mid-crossfade
+    pub preloaded: Option<(usize, SpotifyUri)>, // what was preloaded and on which deck
+    pub cur_ms: Option<u64>,        // actual audio duration from librespot's TrackChanged
+    pub crossfade: u8,              // seconds to blend songs together, 0..=12; 0 = off
+    pub crossfade_armed: bool,      // whether the current song should crossfade near its end
+    pub _audio: Option<sink::Audio>, // keeps the audio output stream alive
     pub mixer: Arc<dyn Mixer>,
     pub media: Option<MediaControls>,
 
@@ -185,6 +195,8 @@ pub struct App {
     pub shows: Vec<Link>,    // the podcast sidebar: podcast_home(), then the followed shows
     pub recent: Vec<Link>,   // what was played lately, newest first: the ⌥Space launcher's empty bar
     pub recent_albums: HashMap<String, Link>, // the album each of those songs is on, by its uri
+    pub played_history: Vec<Track>, // songs played recently, newest first (for `spot history`)
+    pub history_play: u64,          // `plays` value last recorded into `played_history`
     pub sh_state: Sel,
     pub podcasts: bool,      // the sidebar lists podcasts (else playlists)
     pub view: View,
@@ -270,7 +282,7 @@ impl App {
                 BG.store(bg, std::sync::atomic::Ordering::Relaxed);
                 LIGHT.store(canvas::luma(canvas::rgb(bg)) > 0.5, std::sync::atomic::Ordering::Relaxed);
             }
-            Msg::Player(ev) => self.on_player(ev),
+            Msg::Player(deck, ev) => self.on_player(deck, ev),
             Msg::Playlists(mut p) => {
                 let n = p.len();
                 pin_order(&mut p, &self.pinned);
@@ -308,7 +320,19 @@ impl App {
                 log::error!("audio session: {e}");
                 self.status = e;
             }
-            Msg::Open { uri, name } => self.open_found_playlist(uri, name),
+            Msg::Open { uri, name, cover } => self.open_found_playlist(uri, name, cover),
+            Msg::RecentCover(uri, cover) => {
+                let mut changed = false;
+                for l in &mut self.recent {
+                    if l.uri == uri && l.image.as_deref() != Some(cover.as_str()) {
+                        l.image = Some(cover.clone());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    save_recent(&self.recent, &self.recent_albums);
+                }
+            }
             Msg::Status(e) => {
                 log::info!("status: {e}");
                 self.status = e;

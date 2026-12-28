@@ -258,7 +258,7 @@ pub enum Msg {
     Terminal { id: u64, event: terminal::Event },
     Scheme(bool), // terminal switched color scheme; true = light
     Background(u32), // terminal's background color (OSC 11 reply)
-    Player(PlayerEvent),
+    Player(usize, PlayerEvent),
     Playlists(Vec<Playlist>),
     Shows(Vec<Link>), // the podcasts the user follows
     Tracks { view: u64, tracks: Vec<Track>, done: bool },
@@ -274,7 +274,8 @@ pub enum Msg {
     Relogin(bool), // true: waiting on browser login; false: it finished
     Connected(Result<Session, String>),
     Status(String),
-    Open { uri: String, name: String }, // a list found in the background to open (`R`'s radio)
+    Open { uri: String, name: String, cover: Option<String> }, // a list found in the background to open (`R`'s radio)
+    RecentCover(String, String), // refreshed cover art for an external playlist/radio in recent
     Ctl(Vec<String>, ctl::Reply), // a `spot <command>` request
     Loaded(ctl::Reply, ctl::Then, ctl::List), // what a `spot play` / `spot queue` named, fetched
     Watch(ctl::Watcher),
@@ -301,6 +302,7 @@ pub async fn ready(mut s: Sess) -> Result<Session, String> {
 pub struct Queue {
     pub key: String,
     pub name: String,
+    pub cover: Option<String>, // a playlist's own cover art (e.g. Spotify's Radio cover)
     pub tracks: Arc<Vec<Track>>,
     pub order: Vec<usize>, // play order (indices into tracks); shuffled when shuffle is on
     pub pos: usize,
@@ -354,7 +356,7 @@ impl Sort {
 impl Queue {
     /// A list to play as listed, from its top.
     pub fn new(key: String, name: String, tracks: Arc<Vec<Track>>) -> Queue {
-        Queue { key, name, tracks, order: vec![], pos: 0, sorted: vec![] }
+        Queue { key, name, cover: None, tracks, order: vec![], pos: 0, sorted: vec![] }
     }
 
     pub fn idx(&self) -> usize {

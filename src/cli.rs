@@ -8,13 +8,14 @@ use std::{
 
 use crate::*;
 
-pub const COMMANDS: &[&str] = &["start", "quit", "status", "library", "search", "play", "queue", "add", "remove", "set", "next", "prev", "watch"];
+pub const COMMANDS: &[&str] = &["start", "quit", "status", "library", "show", "history", "radio", "search", "play", "queue", "add", "remove", "set", "next", "prev", "watch"];
 
 pub const USAGE: &str = "\
 spot: a small Spotify player. `spot` alone opens the TUI, starting the player in the background
 if needed (and taking the TUI from any other terminal); d closes it and the music keeps playing.
 These commands control the running player, for scripts and agents. Things are named by uri:
-status, search and library print them (open.spotify.com links work too).
+status, search and library print them (open.spotify.com links work too). Pass -q / --quiet on
+any command to suppress output on success (errors still print to stderr).
 
   spot start                 start it in the background, without a TUI; returns once it's ready.
                              Exit code 3 from any command means it isn't running
@@ -26,9 +27,18 @@ status, search and library print them (open.spotify.com links work too).
   spot status [-n 5]         what's playing, the list it's from, shuffle, repeat, volume, the
                              queue, then the list's next 5 songs
   spot library               Liked Songs, your playlists, and the podcasts you follow
+  spot show <uri|playlist> [-n 50] [--offset 0] [--filter <words>]
+                             list the songs in an album, playlist (by uri or name), artist, show
+                             or `liked` without playing it (-n 0 prints all)
+  spot history [-n 20]       songs played recently, newest first
+  spot radio [<uri>] [-n 50] [--play]
+                             Spotify's radio for a song (the playing song if omitted); lists the
+                             tracks, or starts playing them with --play
   spot search <words> [--type track|album|artist|playlist|show|episode] [-n 10]
                              songs by default (song and podcast work as types too); Spotify's
                              filters work: 'artist:radiohead year:1997'
+  spot search -1|--one [--type ...] <query>...
+                             resolve several queries at once, printing only the top hit for each
   spot play <uri> [--from <song uri>]
                              a song or episode plays now, then the queue and the list carry on;
                              an album, artist (all its songs), playlist or show becomes the list
@@ -37,6 +47,8 @@ status, search and library print them (open.spotify.com links work too).
                              dropped); it plays before the list carries on. An album or playlist
                              adds all its songs. A first song that has started playing since you
                              read the queue is left out. `spot queue clear` empties it
+  spot queue add <uri>...    append songs (or an album/playlist) to the end of the queue
+  spot queue next <uri>...   insert songs at the front of the queue, to play next
   spot add <where>... [<uri>...]
                              save songs to Liked Songs and your playlists: where is `liked`, or a
                              playlist's name (or enough of it) or uri; the songs are track, episode,
@@ -44,16 +56,16 @@ status, search and library print them (open.spotify.com links work too).
                              song already doesn't get it twice. `spot add liked 'bops!'`
   spot remove <where>... [<uri>...]
                              the same, taking them out (every copy, from a playlist)
-  spot set paused=yes volume=40 shuffle=on repeat=all seek=1:30
+  spot set paused=yes volume=40 shuffle=on repeat=all crossfade=5 seek=1:30
                              any of them, at once; volume and seek take +10 / -10 too,
-                             repeat is off, all or one
+                             repeat is off, all or one, crossfade is 0-12 (seconds) or off
   spot next | prev           skip ahead or back (after a song's first 3s, prev restarts it)
   spot watch [--before 30]   a line per event as it happens: track (a new song), playing, paused,
                              modes, skip (a media key skipped or seeked), end (nothing left to
                              play; with autoplay on, the last song's radio follows), ending (30s
                              before a song ends, with what's next)
 
-Whatever changes playback prints the status after; add and remove say what they did.";
+Whatever changes playback prints the status after (unless -q); add and remove say what they did.";
 
 /// True once no player holds the lock: after a quit, the old one may still be finishing up
 /// (sending a scrobble) for a moment after its socket is gone.
@@ -75,11 +87,22 @@ pub(crate) fn wait_for(secs: u64, ok: impl Fn() -> bool) -> bool {
 }
 
 /// Send the arguments, print the reply: an exit code line, then text (an error's on stderr).
-/// `watch` keeps printing event lines as they come.
-pub fn client(args: Vec<String>) -> i32 {
+/// `watch` keeps printing event lines as they come. `quiet` suppresses stdout on success.
+pub fn client(mut args: Vec<String>, mut quiet: bool) -> i32 {
+    if args.first().is_some_and(|c| c != "search") {
+        let mut i = 1;
+        while i < args.len() {
+            if matches!(args[i].as_str(), "-q" | "--quiet") {
+                args.remove(i);
+                quiet = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
     match args[0].as_str() {
-        "start" => return launch(true),
-        "quit" => return quit(),
+        "start" => return launch(!quiet),
+        "quit" => return quit(!quiet),
         _ => {}
     }
     let conn = match connect() {
@@ -106,6 +129,7 @@ pub fn client(args: Vec<String>) -> i32 {
     let mut printed = false;
     for line in lines {
         match (code, printed) {
+            (0, _) if quiet => {}
             (0, _) | (_, true) => println!("{line}"),
             _ => eprintln!("spot: {line}"),
         }
@@ -113,7 +137,9 @@ pub fn client(args: Vec<String>) -> i32 {
     }
     // the player hung up on a watcher: it quit
     if watching && code == 0 {
-        println!("spot quit");
+        if !quiet {
+            println!("spot quit");
+        }
         return 3;
     }
     code
@@ -178,7 +204,7 @@ pub fn launch(say: bool) -> i32 {
 
 /// `spot quit`: ask the player to stop, then wait until it has, so a `spot start` right after
 /// doesn't find the old one.
-fn quit() -> i32 {
+fn quit(say: bool) -> i32 {
     let conn = match connect() {
         Ok(c) => c,
         Err(code) => return code,
@@ -195,7 +221,9 @@ fn quit() -> i32 {
     }
     // gone once it lets go of the lock (it may send a last scrobble first, up to 3s)
     if wait_for(8, lock_free) {
-        println!("spot quit");
+        if say {
+            println!("spot quit");
+        }
         0
     } else {
         eprintln!("spot: asked it to quit, but it's still running");

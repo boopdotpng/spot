@@ -23,6 +23,9 @@ pub fn tick(app: &mut App) {
         app.playing = app.want_play;
         app.loaded = true;
         app.pos_at = app.playing.then(Instant::now);
+        if app.playing {
+            app.record_history();
+        }
     }
     PLAYING.store(app.playing, Relaxed);
     if app.playing && app.now().is_some_and(|t| t.ms > 0 && app.position() >= t.ms) {

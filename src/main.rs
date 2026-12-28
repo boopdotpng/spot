@@ -199,7 +199,12 @@ fn init_log() {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut quiet = false;
+    while matches!(args.first().map(String::as_str), Some("-q" | "--quiet")) {
+        args.remove(0);
+        quiet = true;
+    }
     match args.first().map(String::as_str) {
         // the TUI, starting the player in the background first if it isn't running
         None => std::process::exit(terminal::launch()),
@@ -207,7 +212,7 @@ fn main() {
         Some("setup") if args.len() == 1 => std::process::exit(onboarding::again()),
         Some("clean") if args.len() == 1 => std::process::exit(clean_cache()),
         Some("-v" | "--version") if args.len() == 1 => println!("spot {}", env!("CARGO_PKG_VERSION")),
-        Some(c) if cli::COMMANDS.contains(&c) => std::process::exit(cli::client(args)),
+        Some(c) if cli::COMMANDS.contains(&c) => std::process::exit(cli::client(args, quiet)),
         Some(a) => {
             let ok = matches!(a, "-h" | "--help" | "help");
             if ok { println!("{}", cli::USAGE) } else { eprintln!("spot: unknown argument '{a}'\n\n{}", cli::USAGE) }
@@ -348,28 +353,35 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
     let vol = cache.volume().unwrap_or(u16::MAX);
     mixer.set_volume(vol);
     let fader = sink::Fader::new();
-    let sink_fader = fader.clone();
-    let player = Player::new(
-        // 320 is the most librespot can play; no FLAC
-        PlayerConfig {
-            bitrate: match settings.quality {
-                96 => Bitrate::Bitrate96,
-                160 => Bitrate::Bitrate160,
-                _ => Bitrate::Bitrate320,
-            },
-            normalisation: settings.normalize,
-            ..Default::default()
-        },
-        session.clone(),
-        mixer.get_soft_volume(),
-        move || match sink::open(sink_fader) {
-            Ok(s) => Box::new(s) as Box<dyn audio_backend::Sink>,
+    let (audio, [sink0, sink1]) = if demo::on() {
+        (None, sink::null(fader.clone()))
+    } else {
+        match sink::open(fader.clone()) {
+            Ok((a, s)) => (Some(a), s),
             Err(e) => {
                 log::error!("no audio output: {e}");
                 std::process::exit(1);
             }
+        }
+    };
+    // 320 is the most librespot can play; no FLAC
+    let player_config = PlayerConfig {
+        bitrate: match settings.quality {
+            96 => Bitrate::Bitrate96,
+            160 => Bitrate::Bitrate160,
+            _ => Bitrate::Bitrate320,
         },
-    );
+        normalisation: settings.normalize,
+        ..Default::default()
+    };
+    let players = [sink0, sink1].map(|s| {
+        Player::new(
+            player_config.clone(),
+            session.clone(),
+            mixer.get_soft_volume(),
+            move || Box::new(s) as Box<dyn audio_backend::Sink>,
+        )
+    });
 
     let (sess, _) = tokio::sync::watch::channel(None);
     if demo::on() {
@@ -383,15 +395,17 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
 
     remembered_look();
 
-    let mut events = player.get_player_event_channel();
-    let ptx = tx.clone();
-    rt.spawn(async move {
-        while let Some(ev) = events.recv().await {
-            if ptx.send(Msg::Player(ev)).is_err() {
-                break;
+    for (deck, p) in players.iter().enumerate() {
+        let mut events = p.get_player_event_channel();
+        let ptx = tx.clone();
+        rt.spawn(async move {
+            while let Some(ev) = events.recv().await {
+                if ptx.send(Msg::Player(deck, ev)).is_err() {
+                    break;
+                }
             }
-        }
-    });
+        });
+    }
 
     // quit cleanly (saving the resume point) when killed
     let stx = tx.clone();
@@ -415,6 +429,7 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         })
     };
 
+    let crossfade = settings.crossfade;
     let (recent, recent_albums) = read_recent();
     let mut app = App {
         rt,
@@ -422,7 +437,16 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         tx,
         cache,
         sess,
-        player,
+        players,
+        active: 0,
+        fading: None,
+        fade_until: None,
+        fade_left: None,
+        preloaded: None,
+        cur_ms: None,
+        crossfade,
+        crossfade_armed: false,
+        _audio: audio,
         mixer,
         media,
         playlists: read_playlists(),
@@ -431,6 +455,8 @@ pub fn start() -> Result<(App, mpsc::Receiver<Msg>), String> {
         shows: podcast_home().into_iter().chain(read_links(&shows_path())).collect(),
         recent,
         recent_albums,
+        played_history: read_tracks(&history_path()),
+        history_play: 0,
         sh_state: Sel::with(Some(0)),
         podcasts: false,
         view: View { loading: false, ..View::new(0, String::new(), "Tracks".into(), Kind::Tracks) },
@@ -519,6 +545,7 @@ impl App {
             self.run_search();
         }
         self.note_heard();
+        self.tick_crossfade();
         self.tick_watchers();
         if demo::on() {
             demo::tick(self);
@@ -528,7 +555,7 @@ impl App {
     /// When `tick` next needs to run: the earliest timer, and once a second while playing if
     /// `every_second` (a clock on show, or `spot watch`ers waiting for a song to be ending).
     pub fn next_wake(&self, every_second: bool) -> Option<Instant> {
-        let mut next = [self.note.as_ref().map(|n| n.1), self.vol_until, self.load_at, self.search_at].into_iter().flatten().min();
+        let mut next = [self.note.as_ref().map(|n| n.1), self.vol_until, self.load_at, self.search_at, self.next_crossfade_wake()].into_iter().flatten().min();
         // the moment the song playing has been heard long enough to be recently played
         if self.playing && !self.heard {
             let at = Instant::now() + Duration::from_millis(HEARD_MS.saturating_sub(self.position()) + 5);
@@ -556,7 +583,11 @@ impl App {
         ctl::unlink();
         self.detach_terminal();
         self.save_last();
-        self.player.stop();
+        self.fader.flush(0);
+        self.fader.flush(1);
+        for p in &self.players {
+            p.stop();
+        }
         // off the other apps' device lists now, not when Spotify notices it's gone
         if self.connect.take().is_some()
             && let Some(s) = self.session()

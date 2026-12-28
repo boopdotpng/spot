@@ -47,16 +47,21 @@ pub enum Then {
     /// autoplay's radio, once the list ran out: it plays only if nothing has started since
     /// (`plays` is the play number then)
     Radio { plays: u64 },
+    /// `spot radio --play`: start playing the fetched radio right away
+    PlayRadio,
     /// `queue`: the new queue, None where the next fetched uri's songs go
     Queue(Vec<Option<Track>>),
+    /// `queue add` / `queue next`: append to the end, or insert at the front (`front` true)
+    QueueAdd { front: bool },
     /// `add` / `remove`: put the songs in these (`on`), or take them out
     Save { dests: Vec<Dest>, on: bool },
 }
 
-/// What a request named, fetched: each uri's songs, and the last one's uri and name.
+/// What a request named, fetched: each uri's songs, and the last one's uri, name and cover.
 pub struct List {
     uri: String,
     name: String,
+    cover: Option<String>,
     parts: Vec<Vec<Track>>,
 }
 
@@ -116,6 +121,63 @@ fn num_opt(args: &mut Vec<String>, f: &str) -> Result<Option<u64>, Fail> {
     opt(args, f)?.map(|n| n.parse().map_err(|_| usage(&format!("{f} takes a number")))).transpose()
 }
 
+/// Remove a boolean flag if present.
+fn flag(args: &mut Vec<String>, names: &[&str]) -> bool {
+    if let Some(i) = args.iter().position(|a| names.contains(&a.as_str())) {
+        args.remove(i);
+        true
+    } else {
+        false
+    }
+}
+
+/// Format a list of tracks for `spot show` / `spot radio` with optional substring filter,
+/// offset, and limit (`0` = all).
+fn format_tracks(name: &str, uri: &str, tracks: &[Track], filter: Option<&str>, offset: usize, limit: usize) -> String {
+    let needle = filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let unit = if tracks.first().is_some_and(Track::is_episode) { "episode" } else { "song" };
+    let plural = |n: usize| if n == 1 { unit } else if unit == "song" { "songs" } else { "episodes" };
+    let matched: Vec<(usize, &Track)> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| match &needle {
+            None => true,
+            Some(q) => format!("{} {} {}", t.name, t.artists, t.album).to_lowercase().contains(q),
+        })
+        .collect();
+    let mut out = vec![match &needle {
+        Some(_) => format!("{name}  {uri}  ({} of {} {})", matched.len(), tracks.len(), plural(tracks.len())),
+        None => format!("{name}  {uri}  ({} {})", tracks.len(), plural(tracks.len())),
+    }];
+    let shown: Vec<(usize, &Track)> = matched
+        .iter()
+        .skip(offset)
+        .take(if limit == 0 { usize::MAX } else { limit })
+        .copied()
+        .collect();
+    for (idx, t) in &shown {
+        if t.is_episode() {
+            out.push(format!("  {}. {} · {}  ({})  {}", idx + 1, t.name, t.album, hours(t.ms), t.uri));
+        } else {
+            out.push(format!("  {}. {}  ({})  {}", idx + 1, song(t), mmss(t.ms), t.uri));
+        }
+    }
+    let end = offset + shown.len();
+    if end < matched.len() {
+        out.push(format!("  … {} more (--offset {end})", matched.len() - end));
+    }
+    out.join("\n")
+}
+
+/// Format a single Spotify Web API search item for `spot search`.
+fn format_search_item(ty: &str, item: &Value) -> Option<String> {
+    match ty {
+        "track" => parse_track(item).map(|t| format!("{} · {}  {}  {}", song(&t), t.album, mmss(t.ms), t.uri)),
+        "episode" => parse_episode(item, None).map(|t| format!("{} · {}  {}  {}", t.name, t.album, hours(t.ms), t.uri)),
+        _ => parse_link(ty, item).map(|l| format!("{} · {}  {}", l.name, l.sub, l.uri)),
+    }
+}
+
 /// "1:30" or "90" (seconds) to ms.
 fn parse_time(s: &str) -> Option<i64> {
     let secs = match s.split_once(':') {
@@ -132,10 +194,11 @@ enum Change {
     Volume(i64, bool), // percent, and whether it's +/- the current
     Shuffle(bool),
     Repeat(Repeat),
+    Crossfade(u8), // seconds, 0..=12
     Seek(i64, Option<char>), // ms, from the start or + / - from where it is
 }
 
-/// `paused=yes`, `volume=40` / `+10`, `shuffle=on`, `repeat=all`, `seek=1:30` / `-10`.
+/// `paused=yes`, `volume=40` / `+10`, `shuffle=on`, `repeat=all`, `crossfade=5`, `seek=1:30` / `-10`.
 fn parse_change(a: &str) -> Result<Change, Fail> {
     let yes = |v: &str| match v {
         "yes" | "true" | "on" | "1" => Some(true),
@@ -155,8 +218,12 @@ fn parse_change(a: &str) -> Result<Change, Fail> {
             "one" => Repeat::One,
             _ => return Err(bad("off, all or one")),
         }),
+        "crossfade" => Change::Crossfade(match v {
+            "off" => 0,
+            _ => v.trim_end_matches('s').parse::<u8>().ok().filter(|&n| n <= 12).ok_or_else(|| bad("0-12 (seconds) or off"))?,
+        }),
         "seek" => Change::Seek(parse_time(v.trim_start_matches(['+', '-'])).ok_or_else(|| bad("1:30, 90, +10 or -10"))?, sign(v)),
-        _ => return Err(usage(&format!("set: paused, volume, shuffle, repeat or seek, not '{k}'"))),
+        _ => return Err(usage(&format!("set: paused, volume, shuffle, repeat, crossfade or seek, not '{k}'"))),
     })
 }
 
@@ -268,6 +335,12 @@ impl App {
                 return Ok(Some(self.status_text(n)));
             }
             "library" => return Ok(Some(self.library_text())),
+            "show" => return self.show_cmd(args, reply),
+            "history" => {
+                let n = num_opt(&mut args, "-n")?.map_or(20, |n| n as usize);
+                return Ok(Some(self.history_text(n)));
+            }
+            "radio" => return self.radio_cmd(args, reply),
             "search" => return self.search_cmd(args, reply),
             "launcher" => return self.launcher_cmd(args, reply),
             "play" => {
@@ -294,7 +367,7 @@ impl App {
     /// `set key=value…`: all of them checked before any is made.
     fn set_cmd(&mut self, args: &[String]) -> Result<(), Fail> {
         if args.is_empty() {
-            return Err(usage("set: paused=, volume=, shuffle=, repeat= or seek="));
+            return Err(usage("set: paused=, volume=, shuffle=, repeat=, crossfade= or seek="));
         }
         let changes = args.iter().map(|a| parse_change(a)).collect::<Result<Vec<_>, _>>()?;
         let needs_song = changes.iter().any(|c| matches!(c, Change::Seek(..) | Change::Paused(false)));
@@ -317,7 +390,11 @@ impl App {
                         self.toggle_shuffle();
                     }
                 }
-                Change::Repeat(r) => self.repeat = r,
+                Change::Repeat(r) => {
+                    self.repeat = r;
+                    self.maybe_preload_next();
+                }
+                Change::Crossfade(s) => self.set_crossfade(s),
                 Change::Seek(ms, sign) => {
                     let len = self.now().map_or(0, |t| t.ms);
                     let to = match sign {
@@ -332,10 +409,19 @@ impl App {
         Ok(())
     }
 
-    /// `queue <uri>…` sets the whole queue; `queue clear` empties it.
-    pub(crate) fn queue_cmd(&mut self, args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
+    /// `queue <uri>…` sets the whole queue; `queue add <uri>…` appends; `queue next <uri>…`
+    /// inserts at the front; `queue clear` empties it.
+    pub(crate) fn queue_cmd(&mut self, mut args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
         if args.is_empty() {
-            return Err(usage("queue: the uris it should hold, in order (`spot queue clear` empties it)"));
+            return Err(usage("queue: the uris it should hold, `add <uri>...`, `next <uri>...`, or `clear`"));
+        }
+        if matches!(args[0].as_str(), "add" | "append" | "next") {
+            let front = args.remove(0) == "next";
+            if args.is_empty() {
+                return Err(usage(if front { "queue next: which uris?" } else { "queue add: which uris?" }));
+            }
+            self.load(args, Then::QueueAdd { front }, reply.clone());
+            return Ok(None);
         }
         let uris: Vec<String> = if args == ["clear"] { vec![] } else { args.iter().map(|a| link_uri(a)).collect() };
         let from_queue = self.queued.as_ref().filter(|_| self.ctl.played != Some(self.plays));
@@ -414,7 +500,88 @@ impl App {
         }
     }
 
-    /// `search <words> [--type track|album|artist|playlist|show|episode] [-n 10]`.
+    /// `show <uri|playlist> [-n 50] [--offset 0] [--filter <words>]`: list the songs without playing.
+    fn show_cmd(&mut self, mut args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
+        let limit = num_opt(&mut args, "-n")?.map_or(50, |n| n as usize);
+        let offset = num_opt(&mut args, "--offset")?.unwrap_or(0) as usize;
+        let filter = opt(&mut args, "--filter")?;
+        let what = args.join(" ");
+        let what = what.trim();
+        if what.is_empty() {
+            return Err(usage("show: a uri or playlist name (or `liked`)"));
+        }
+        let (uri, name) = self.show_target(what)?;
+        let (api, sess, reply) = (self.api.clone(), self.sess.subscribe(), reply.clone());
+        self.rt.spawn(async move {
+            let res = match resolve(api, sess, &uri, name).await {
+                Ok((name, _, tracks)) => (0, format_tracks(&name, &uri, &tracks, filter.as_deref(), offset, limit)),
+                Err(e) => fail(e),
+            };
+            let _ = reply.send(res);
+        });
+        Ok(None)
+    }
+
+    /// Resolve a `show` target: a Spotify uri/link, `liked`, or any playlist in the library by name.
+    fn show_target(&self, a: &str) -> Result<(String, Option<String>), Fail> {
+        if let Ok(t) = self.target(a) {
+            return Ok(t);
+        }
+        let lower = a.to_lowercase();
+        if lower == "liked songs" {
+            return Ok(("liked".into(), None));
+        }
+        let pls: Vec<&Playlist> = self.playlists.iter().filter(|p| p.id.is_some()).collect();
+        if let Some(p) = pls.iter().find(|p| p.name.to_lowercase() == lower) {
+            return Ok((p.uri(), Some(p.name.clone())));
+        }
+        let near: Vec<&&Playlist> = pls.iter().filter(|p| p.name.to_lowercase().contains(&lower)).collect();
+        match &near[..] {
+            [p] => Ok((p.uri(), Some(p.name.clone()))),
+            [] => Err(fail(format!("no playlist called '{a}' (`spot library` lists them, or pass a spotify uri)"))),
+            more => Err(fail(format!("'{a}' could be {}", and_list(&more.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())))),
+        }
+    }
+
+    /// `radio [<uri>] [-n 50] [--play]`: Spotify's radio for a song (the playing song if omitted).
+    fn radio_cmd(&mut self, mut args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
+        let limit = num_opt(&mut args, "-n")?.map_or(50, |n| n as usize);
+        let play = flag(&mut args, &["--play"]);
+        let seed = match &args[..] {
+            [] => {
+                let Some(t) = self.now() else { return Err(nothing_playing("pass a song uri")) };
+                if t.is_episode() {
+                    return Err(fail("podcasts don't have Spotify radio"));
+                }
+                t.uri.clone()
+            }
+            [u] => {
+                let u = link_uri(u.trim());
+                if !u.starts_with("spotify:track:") {
+                    return Err(usage("radio: a song uri (spotify:track:...)"));
+                }
+                u
+            }
+            _ => return Err(usage("radio: at most one song uri (with optional -n N or --play)")),
+        };
+        let (sess, tx, reply) = (self.sess.subscribe(), self.tx.clone(), reply.clone());
+        self.rt.spawn(async move {
+            match radio(sess, &seed).await {
+                Ok((uri, name, cover, tracks)) => {
+                    if play {
+                        let _ = tx.send(Msg::Loaded(reply, Then::PlayRadio, List { uri, name, cover, parts: vec![tracks] }));
+                    } else {
+                        let _ = reply.send((0, format_tracks(&name, &uri, &tracks, None, 0, limit)));
+                    }
+                }
+                Err(e) => drop(reply.send(fail(e))),
+            }
+        });
+        Ok(None)
+    }
+
+    /// `search <words> [--type track|album|artist|playlist|show|episode] [-n 10]`,
+    /// or `search -1|--one [--type ...] <query>...` for the top hit of each query.
     fn search_cmd(&mut self, mut args: Vec<String>, reply: &Reply) -> Result<Option<String>, Fail> {
         let ty: &'static str = match opt(&mut args, "--type")?.as_deref() {
             None | Some("track" | "song") => "track",
@@ -426,21 +593,50 @@ impl App {
             Some("podcast") => "show",
             Some(t) => return Err(usage(&format!("--type: track, album, artist, playlist, show or episode, not '{t}'"))),
         };
+        let one = flag(&mut args, &["-1", "--one"]);
         let n = num_opt(&mut args, "-n")?.unwrap_or(10).clamp(1, 50) as usize;
         if args.is_empty() {
             return Err(usage("search: for what?"));
+        }
+        if one {
+            let queries: Vec<String> = args.into_iter().map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect();
+            if queries.is_empty() {
+                return Err(usage("search --one: pass one or more queries"));
+            }
+            let (api, reply) = (self.api.clone(), reply.clone());
+            self.rt.spawn(async move {
+                let sem = Arc::new(tokio::sync::Semaphore::new(4));
+                let mut tasks = Vec::with_capacity(queries.len());
+                for q in queries {
+                    let (api, sem) = (api.clone(), sem.clone());
+                    tasks.push(tokio::spawn(async move {
+                        let _permit = sem.acquire_owned().await;
+                        let mut first = None;
+                        match search(&api, &q, ty, 1, |items, _| {
+                            if first.is_none() {
+                                first = items.iter().find_map(|i| format_search_item(ty, i));
+                            }
+                        })
+                        .await
+                        {
+                            Ok(()) => first.unwrap_or_else(|| format!("no match: {q}")),
+                            Err(e) => format!("error ({q}): {e}"),
+                        }
+                    }));
+                }
+                let mut rows = Vec::with_capacity(tasks.len());
+                for t in tasks {
+                    rows.push(t.await.unwrap_or_else(|_| "error: task cancelled".into()));
+                }
+                let _ = reply.send((0, rows.join("\n")));
+            });
+            return Ok(None);
         }
         let (api, q, reply) = (self.api.clone(), args.join(" "), reply.clone());
         self.rt.spawn(async move {
             let mut rows = vec![];
             let res = search(&api, &q, ty, n, |items, _| {
-                for i in items {
-                    rows.extend(match ty {
-                        "track" => parse_track(i).map(|t| format!("{} · {}  {}  {}", song(&t), t.album, mmss(t.ms), t.uri)),
-                        "episode" => parse_episode(i, None).map(|t| format!("{} · {}  {}  {}", t.name, t.album, hours(t.ms), t.uri)),
-                        _ => parse_link(ty, i).map(|l| format!("{} · {}  {}", l.name, l.sub, l.uri)),
-                    });
-                }
+                rows.extend(items.iter().filter_map(|i| format_search_item(ty, i)));
             })
             .await;
             let _ = reply.send(match res {
@@ -476,14 +672,14 @@ impl App {
 
     /// Autoplay: fetch the radio for `seed` (the song that just ended the list) in the
     /// background; on_loaded plays it if nothing else has started by then.
-    pub fn start_radio(&mut self, seed: String) {
+    pub fn start_radio(&mut self, seed: String, seed_cover: Option<String>) {
         let (sess, tx, plays) = (self.sess.subscribe(), self.tx.clone(), self.plays);
         self.rt.spawn(async move {
             match radio(sess, &seed).await {
-                Ok((uri, name, tracks)) => {
+                Ok((uri, name, cover, tracks)) => {
                     log::info!("autoplay: {name} ({} songs) after {seed}", tracks.len());
                     let (reply, _) = mpsc::channel();
-                    let _ = tx.send(Msg::Loaded(reply, Then::Radio { plays }, List { uri, name, parts: vec![tracks] }));
+                    let _ = tx.send(Msg::Loaded(reply, Then::Radio { plays }, List { uri, name, cover: cover.or(seed_cover), parts: vec![tracks] }));
                 }
                 Err(e) => log::warn!("autoplay after {seed}: {e}"),
             }
@@ -501,12 +697,12 @@ impl App {
         };
         let (api, sess, tx) = (self.api.clone(), self.sess.subscribe(), self.tx.clone());
         self.rt.spawn(async move {
-            let mut list = List { uri: String::new(), name: String::new(), parts: vec![] };
+            let mut list = List { uri: String::new(), name: String::new(), cover: None, parts: vec![] };
             for (uri, name) in targets {
                 match resolve(api.clone(), sess.clone(), &uri, name).await {
-                    Ok((name, tracks)) => {
+                    Ok((name, cover, tracks)) => {
                         list.parts.push(tracks);
-                        (list.uri, list.name) = (uri, name);
+                        (list.uri, list.name, list.cover) = (uri, name, cover);
                     }
                     Err(e) => return drop(reply.send(fail(e))),
                 }
@@ -516,7 +712,7 @@ impl App {
     }
 
     pub fn on_loaded(&mut self, reply: Reply, then: Then, list: List) {
-        let List { uri, name, mut parts } = list;
+        let List { uri, name, cover, mut parts } = list;
         match then {
             Then::Play { from, shuffle, at, sorted } => {
                 let tracks = parts.pop().unwrap_or_default();
@@ -542,17 +738,29 @@ impl App {
                         self.shuffle = true;
                     }
                     let order = if sorted && self.is_dated(&uri) { self.sort.order(&tracks) } else { vec![] };
-                    self.play_queue(Queue { sorted: order, ..list_queue(&uri, name, tracks) }, start);
+                    self.play_queue(Queue { cover, sorted: order, ..list_queue(&uri, name, tracks) }, start);
                 }
             }
             Then::Radio { plays } => {
                 if self.plays == plays && self.finished && !self.want_play {
                     let tracks = parts.pop().unwrap_or_default();
                     self.flash(format!("then: {name}"));
-                    self.play_queue(list_queue(&uri, name, tracks), None);
+                    self.play_queue(Queue { cover, ..list_queue(&uri, name, tracks) }, None);
                 }
             }
+            Then::PlayRadio => {
+                let tracks = parts.pop().unwrap_or_default();
+                self.play_queue(Queue { cover, ..list_queue(&uri, name, tracks) }, None);
+            }
             Then::Queue(plan) => self.set_queue(plan, parts),
+            Then::QueueAdd { front } => {
+                let tracks = parts.concat();
+                if front {
+                    self.enqueue_at(0, tracks);
+                } else {
+                    self.enqueue(tracks);
+                }
+            }
             // answered once Spotify has them
             Then::Save { dests, on } => return self.save(parts.concat(), dests, on, Some(reply)),
         }
@@ -578,7 +786,8 @@ impl App {
             out.push(format!("list: {}{uri}  (song {} of {})", list_name(q), q.pos + 1, q.order.len()));
         }
         let on = |b: bool| if b { "on" } else { "off" };
-        out.push(format!("shuffle {} · repeat {} · volume {}%", on(self.shuffle), self.repeat.name(), self.vol_pct()));
+        let cf = if self.crossfade > 0 { format!(" · crossfade {}s", self.crossfade) } else { String::new() };
+        out.push(format!("shuffle {} · repeat {} · volume {}%{cf}", on(self.shuffle), self.repeat.name(), self.vol_pct()));
         if !self.session().is_some_and(|s| !s.is_invalid()) {
             out.push("not connected yet".into());
         }
@@ -600,6 +809,43 @@ impl App {
             _ => out.push("then nothing".into()),
         }
         out.join("\n")
+    }
+
+    /// Songs played recently, newest first (excluding what's playing right now).
+    fn history_text(&self, n: usize) -> String {
+        let now_uri = self.now().map(|t| t.uri.as_str());
+        let mut out = vec![];
+        let mut seen = HashSet::new();
+        if let Some(u) = now_uri {
+            seen.insert(u);
+        }
+        let mut items = self.played_history.iter();
+        if self.played_history.first().is_some_and(|t| Some(t.uri.as_str()) == now_uri) {
+            items.next();
+        }
+        for t in items {
+            if out.len() >= n {
+                break;
+            }
+            seen.insert(t.uri.as_str());
+            let i = out.len() + 1;
+            if t.is_episode() {
+                out.push(format!("  {i}. {} · {}  ({})  {}", t.name, t.album, hours(t.ms), t.uri));
+            } else {
+                out.push(format!("  {i}. {} · {}  ({})  {}", song(t), t.album, mmss(t.ms), t.uri));
+            }
+        }
+        // top up from `recent` songs right after an upgrade, before `history` has filled
+        if out.len() < n {
+            for l in self.recent.iter().filter(|l| is_song(&l.uri) && !seen.contains(l.uri.as_str())) {
+                if out.len() >= n {
+                    break;
+                }
+                let by = l.sub.split_once(" · ").map_or(l.sub.as_str(), |(_, by)| by);
+                out.push(format!("  {}. {} — {}  {}", out.len() + 1, l.name, by, l.uri));
+            }
+        }
+        if out.is_empty() { "no history yet".into() } else { out.join("\n") }
     }
 
     /// Liked Songs, their playlists and the podcasts they follow.
@@ -745,9 +991,13 @@ mod tests {
         assert!(parse_change("volume=40").ok() == Some(Change::Volume(40, false)));
         assert!(parse_change("shuffle=off").ok() == Some(Change::Shuffle(false)));
         assert!(parse_change("repeat=one").ok() == Some(Change::Repeat(Repeat::One)));
+        assert!(parse_change("crossfade=5").ok() == Some(Change::Crossfade(5)));
+        assert!(parse_change("crossfade=5s").ok() == Some(Change::Crossfade(5)));
+        assert!(parse_change("crossfade=off").ok() == Some(Change::Crossfade(0)));
+        assert!(parse_change("crossfade=12").ok() == Some(Change::Crossfade(12)));
         assert!(parse_change("seek=1:30").ok() == Some(Change::Seek(90_000, None)));
         assert!(parse_change("seek=-10").ok() == Some(Change::Seek(10_000, Some('-'))));
-        for bad in ["paused", "paused=maybe", "volume=loud", "repeat=twice", "seek=x", "speed=2"] {
+        for bad in ["paused", "paused=maybe", "volume=loud", "repeat=twice", "crossfade=13", "crossfade=-1", "crossfade=fast", "seek=x", "speed=2"] {
             assert!(parse_change(bad).is_err(), "{bad}");
         }
     }
@@ -756,5 +1006,37 @@ mod tests {
     fn links_become_uris() {
         assert_eq!(link_uri("https://open.spotify.com/intl-de/track/abc?si=x"), "spotify:track:abc");
         assert_eq!(link_uri("spotify:album:x"), "spotify:album:x");
+    }
+
+    #[test]
+    fn format_tracks_paginates_and_filters() {
+        let mut tracks = vec![track(1), track(2), track(3)];
+        tracks[0].name = "Far Horizons".into();
+        tracks[0].artists = "Jeremy Soule".into();
+        tracks[0].ms = 332_000;
+        tracks[1].name = "Death or Sovngarde".into();
+        tracks[1].artists = "Jeremy Soule".into();
+        tracks[1].ms = 181_000;
+        tracks[2].name = "Secunda".into();
+        tracks[2].artists = "Jeremy Soule".into();
+        tracks[2].ms = 125_000;
+
+        let page = format_tracks("Skyrim", "spotify:album:x", &tracks, None, 0, 2);
+        assert!(page.contains("Skyrim  spotify:album:x  (3 songs)"), "{page}");
+        assert!(page.contains("1. Far Horizons — Jeremy Soule  (5:32)  spotify:track:1"), "{page}");
+        assert!(page.contains("… 1 more (--offset 2)"), "{page}");
+
+        let filtered = format_tracks("Skyrim", "spotify:album:x", &tracks, Some("secunda"), 0, 50);
+        assert!(filtered.contains("(1 of 3 songs)"), "{filtered}");
+        assert!(filtered.contains("3. Secunda — Jeremy Soule  (2:05)  spotify:track:3"), "{filtered}");
+        assert!(!filtered.contains("Far Horizons"), "{filtered}");
+    }
+
+    #[test]
+    fn flag_extracts_matching_option() {
+        let mut args: Vec<String> = vec!["-1", "query one", "query two"].into_iter().map(String::from).collect();
+        assert!(flag(&mut args, &["-1", "--one"]));
+        assert_eq!(args, ["query one", "query two"]);
+        assert!(!flag(&mut args, &["-1", "--one"]));
     }
 }

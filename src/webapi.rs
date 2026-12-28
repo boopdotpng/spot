@@ -333,25 +333,30 @@ pub fn mixed<'a>(q: &str, v: &'a Value) -> Mixed<'a> {
 }
 
 /// Search Spotify for `n` results of a type (track, album, artist, playlist, show or episode), each page handed
-/// to `page` as it comes, with whether it's the last. Dev-mode apps get 10 results per call.
+/// to `page` as it comes, with whether it's the last. Dev-mode apps get 10 results per call, and every call asks
+/// for all 10: Spotify ranks a shorter page differently, so `limit=1` isn't the top hit of a longer search.
 pub async fn search(api: &Api, q: &str, ty: &str, n: usize, mut page: impl FnMut(&[Value], bool)) -> Result<(), String> {
     for offset in (0..n).step_by(10) {
-        let limit = (n - offset).min(10).to_string();
         let url = reqwest::Url::parse_with_params(
             &format!("{API}/search"),
-            &[("q", q), ("type", ty), ("limit", &limit), ("offset", &offset.to_string())],
+            &[("q", q), ("type", ty), ("limit", "10"), ("offset", &offset.to_string())],
         )
         .map_err(|e| e.to_string())?;
         let v = api.get(url.as_str()).await.map_err(|e| format!("search: {e}"))?;
-        let found = &v[format!("{ty}s")];
-        let items = found["items"].as_array().map_or(&[][..], Vec::as_slice);
-        let last = items.len() < 10 || found["next"].is_null() || offset + 10 >= n;
+        let (items, last) = search_page(&v[format!("{ty}s")], n - offset);
         page(items, last);
         if last {
             break;
         }
     }
     Ok(())
+}
+
+/// The results to use from a page of 10 when `left` more are wanted, and whether it's the last page.
+fn search_page(found: &Value, left: usize) -> (&[Value], bool) {
+    let items = found["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let last = items.len() < 10 || found["next"].is_null() || left <= 10;
+    (&items[..items.len().min(left)], last)
 }
 
 #[cfg(test)]
@@ -370,6 +375,22 @@ mod tests {
         assert_eq!(top_pick("blinding lights", [Some("Nobody"), Some("Blinding Lights"), Some("Blinding Lights")]), Some(1));
         assert_eq!(top_pick("x", [Some("Artist"), None, None]), Some(0));
         assert_eq!(top_pick("x", [None, None, None]), None);
+    }
+
+    #[test]
+    fn a_search_page_is_cut_to_what_was_asked_for() {
+        let found = |len: usize, next: Option<&str>| serde_json::json!({ "items": (0..len).collect::<Vec<_>>(), "next": next });
+        let cut = |found: Value, left: usize| {
+            let (items, last) = search_page(&found, left);
+            (items.iter().filter_map(Value::as_u64).collect::<Vec<_>>(), last)
+        };
+        assert_eq!(cut(found(10, Some("more")), 1), (vec![0], true));
+        assert_eq!(cut(found(10, Some("more")), 10), ((0..10).collect(), true));
+        assert_eq!(cut(found(10, Some("more")), 11), ((0..10).collect(), false));
+        // Spotify ran out: a short page, or no next one
+        assert_eq!(cut(found(3, Some("more")), 20), (vec![0, 1, 2], true));
+        assert_eq!(cut(found(10, None), 20), ((0..10).collect(), true));
+        assert_eq!(cut(Value::Null, 5), (vec![], true));
     }
 }
 

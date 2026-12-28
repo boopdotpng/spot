@@ -252,7 +252,7 @@ impl App {
             Some("artist") => self.open_artist(l.uri, l.name),
             Some("show") => self.open_show(l.uri, l.name, None),
             Some("track" | "episode") => self.play_uri(l.uri),
-            _ => self.open_found_playlist(l.uri, l.name),
+            _ => self.open_found_playlist(l.uri, l.name, l.image),
         }
     }
 }

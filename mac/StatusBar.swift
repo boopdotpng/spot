@@ -22,8 +22,31 @@ final class StatusBar: NSObject {
         self.launcher = launcher
         super.init()
         guard !Demo.on else { return }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
         setEnabled(readMenubarConfig())
         update(nil)
+    }
+
+    @objc private func screensChanged() {
+        lastKey = nil
+        update(launcher?.now)
+    }
+
+    /// Available text width in the menu bar for the active screen: tighter on notched MacBooks
+    /// so macOS never hides the item behind the notch, generous on wide/external displays.
+    private func maxTextWidth() -> CGFloat {
+        let screen = item?.button?.window?.screen ?? NSScreen.main
+        guard let screen else { return 340 }
+        let rightOfNotch = screen.auxiliaryTopRightArea?.width ?? 0
+        if rightOfNotch > 0 {
+            return max(160, min(rightOfNotch - 260, 320))
+        }
+        return max(260, min(screen.frame.width * 0.28, 520))
     }
 
     func setEnabled(_ on: Bool) {
@@ -54,7 +77,8 @@ final class StatusBar: NSObject {
             setEnabled(readMenubarConfig())
         }
         guard let btn = item?.button else { return }
-        let key = "\(now?.uri ?? "")|\(now?.playing ?? false)|\(showText)"
+        let maxW = maxTextWidth()
+        let key = "\(now?.uri ?? "")|\(now?.playing ?? false)|\(showText)|\(Int(maxW))"
         guard key != lastKey else { return }
         lastKey = key
 
@@ -77,11 +101,15 @@ final class StatusBar: NSObject {
             return
         }
 
-        let title = trimMenu(cleanTrackTitle(n.name), max: 22).lowercased()
-        let lead = n.artists.components(separatedBy: ", ").first ?? n.artists
-        let artist = trimMenu(lead, max: 15).lowercased()
-
         let font = NSFont.menuBarFont(ofSize: 12.5)
+        let lead = n.artists.components(separatedBy: ", ").first ?? n.artists
+        let (title, artist) = fitMenuText(
+            title: cleanTrackTitle(n.name).lowercased(),
+            artist: lead.lowercased(),
+            font: font,
+            maxWidth: maxW
+        )
+
         let primaryAlpha: CGFloat = n.playing ? 1.0 : 0.60
         let secondaryAlpha: CGFloat = n.playing ? 0.62 : 0.40
 
@@ -181,9 +209,51 @@ func cleanTrackTitle(_ s: String) -> String {
     return clean.isEmpty ? s : clean
 }
 
-func trimMenu(_ s: String, max: Int) -> String {
-    guard s.count > max else { return s }
-    return String(s.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "…"
+/// Fit `title` and `artist` within `maxWidth` points, sharing unused space and breaking cleanly
+/// on word boundaries when truncation is needed.
+func fitMenuText(title rawTitle: String, artist rawArtist: String, font: NSFont, maxWidth: CGFloat) -> (String, String) {
+    func measure(_ s: String) -> CGFloat {
+        ceil((s as NSString).size(withAttributes: [.font: font]).width)
+    }
+    let sep = " — "
+    let sepW = rawArtist.isEmpty ? 0 : measure(sep)
+    let titleW = measure(rawTitle)
+    let artistW = rawArtist.isEmpty ? 0 : measure(rawArtist)
+    if titleW + sepW + artistW <= maxWidth {
+        return (rawTitle, rawArtist)
+    }
+    let artistBudget = rawArtist.isEmpty ? 0 : min(artistW, max(84, (maxWidth - sepW) * 0.34))
+    let titleBudget = max(72, maxWidth - sepW - artistBudget)
+    let title = trimPixels(rawTitle, font: font, maxWidth: titleBudget)
+    let leftover = max(0, titleBudget - measure(title))
+    let artist = rawArtist.isEmpty ? "" : trimPixels(rawArtist, font: font, maxWidth: artistBudget + leftover)
+    return (title, artist)
+}
+
+func trimPixels(_ s: String, font: NSFont, maxWidth: CGFloat) -> String {
+    func measure(_ t: String) -> CGFloat {
+        ceil((t as NSString).size(withAttributes: [.font: font]).width)
+    }
+    if measure(s) <= maxWidth { return s }
+    let chars = Array(s)
+    var lo = 1, hi = chars.count
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        let cand = String(chars[..<mid]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        if measure(cand) <= maxWidth { lo = mid } else { hi = mid - 1 }
+    }
+    var cut = String(chars[..<lo])
+    if lo < chars.count, chars[lo] != " ",
+       let space = cut.lastIndex(of: " "),
+       cut.distance(from: cut.startIndex, to: space) * 10 >= lo * 6
+    {
+        cut = String(cut[..<space])
+    }
+    let trailing = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:-–—([{"))
+    while let last = cut.unicodeScalars.last, trailing.contains(last) {
+        cut.unicodeScalars.removeLast()
+    }
+    return cut.isEmpty ? String(chars.prefix(1)) + "…" : cut + "…"
 }
 
 /// Read top-level `menubar = false` from ~/.config/spot/config.toml (respecting XDG_CONFIG_HOME).

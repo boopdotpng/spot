@@ -154,6 +154,13 @@ fn episodes_path() -> PathBuf {
 /// An episode played to the end.
 pub const HEARD: u64 = u64::MAX;
 
+/// Songs played recently, newest first (for `spot history`). Not a cache: `spot clean` keeps it.
+pub fn history_path() -> PathBuf {
+    cache_dir().join("history")
+}
+
+pub const HISTORY_MAX: usize = 50;
+
 pub fn read_progress() -> HashMap<String, u64> {
     let s = fs::read_to_string(episodes_path()).unwrap_or_default();
     s.lines().filter_map(|l| l.split_once('\t')).filter_map(|(u, ms)| Some((u.to_string(), ms.parse().ok()?))).collect()
@@ -361,7 +368,7 @@ pub fn read_last() -> Option<Last> {
     let (pos, pos_ms, shuffle, repeat) = (nums.next()??, nums.next()??, nums.next()??, nums.next()??);
     let order: Vec<usize> = lines.next()?.split(',').filter_map(|n| n.parse().ok()).collect();
     let tracks: Vec<Track> = lines.filter_map(parse_line).collect();
-    let mut queue = Queue { key, name, tracks: Arc::new(tracks), order, pos: pos as usize, sorted: vec![] };
+    let mut queue = Queue { key, name, cover: None, tracks: Arc::new(tracks), order, pos: pos as usize, sorted: vec![] };
     let n = queue.tracks.len();
     if n == 0 {
         return None;

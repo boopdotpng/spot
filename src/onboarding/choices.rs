@@ -27,6 +27,13 @@ pub fn step() -> Step<String> {
     set_if_changed("normalize", normalize, now.normalize)?;
     gap();
 
+    let crossfade = ask_until("Crossfade, seconds (0–12)", Some(&now.crossfade.to_string()), None, |a| match a.trim_end_matches(['s', 'S', ' ']).parse::<u8>() {
+        Ok(n) if n <= 12 => Ok(n),
+        _ => Err("0 to 12".into()),
+    })?;
+    set_if_changed("crossfade", crossfade, now.crossfade)?;
+    gap();
+
     let gb = ask_until("Cache size, GB", Some(&gb_text(now.cache_gb)), None, |a| match a.trim_end_matches(['g', 'G', 'b', 'B', ' ']).parse::<f64>() {
         Ok(x) if x >= 0.0 && x.is_finite() => Ok(x),
         _ => Err("a number, like 1.5".into()),
@@ -53,6 +60,9 @@ pub fn step() -> Step<String> {
     let mut picked = vec![format!("{quality} kbps"), format!("{} GB cache", gb_text(gb)), theme];
     if normalize {
         picked.insert(1, "even loudness".into());
+    }
+    if crossfade > 0 {
+        picked.push(format!("{crossfade}s crossfade"));
     }
     if connect {
         picked.push(format!("Connect as “{name}”"));

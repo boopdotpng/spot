@@ -29,6 +29,11 @@ final class Panel: NSPanel {
 
 final class Field: NSTextField {
     override var acceptsFirstResponder: Bool { true }
+    override var allowsVibrancy: Bool { false }
+}
+
+final class Editor: NSTextView {
+    override var allowsVibrancy: Bool { false }
 }
 
 @MainActor
@@ -77,6 +82,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     let levels = Levels()
     private var clock: Timer?
     private let shadow = CALayer()
+    private lazy var fieldEditor: Editor = {
+        let e = Editor()
+        e.isFieldEditor = true
+        return e
+    }()
 
     var query: String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     var onHome: Bool { query.isEmpty && inside == nil }
@@ -213,14 +223,20 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             hint = "search songs, albums, artists, playlists"
         }
         field.placeholderAttributedString = NSAttributedString(string: hint,
-            attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 15)])
+            attributes: [.foregroundColor: card.placeholderInk, .font: NSFont.systemFont(ofSize: 15)])
     }
 
     func applyColors() {
-        field.textColor = .labelColor
+        let ink = card.ink(1)
+        field.textColor = ink
         setPlaceholder()
-        (field.currentEditor() as? NSTextView)?.insertionPointColor = .labelColor
+        fieldEditor.insertionPointColor = ink
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = ink
         card.refresh(animated: false)
+    }
+
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        client is Field ? fieldEditor : nil
     }
 
     func tintShadow(_ c: NSColor?) {
@@ -258,9 +274,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
             panel.setFrameOrigin(NSPoint(x: midX - panel.frame.width / 2, y: bottom - margin))
             panel.alphaValue = 0
         }
+        applyColors()
         if Demo.behind { panel.orderFront(nil) } else { panel.makeKeyAndOrderFront(nil) }
         panel.makeFirstResponder(field)
-        applyColors()
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = card.ink(1)
         closed = false
         card.refresh()
         levels.open { [weak self] l in

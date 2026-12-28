@@ -491,19 +491,20 @@ pub async fn artist_albums(session: &Session, uri: &str) -> Result<Vec<String>, 
     Ok(group_uris(&a.album_group).chain(group_uris(&a.single_group)).collect())
 }
 
-/// The songs behind a uri, and the list's name. Albums and artists come from the cache when
-/// they're in it; Liked Songs and playlists change, so they're refreshed.
-pub async fn resolve(api: Arc<Api>, sess: Sess, uri: &str, name: Option<String>) -> Result<(String, Vec<Track>), String> {
+/// The songs behind a uri, the list's name, and (for an external playlist / radio) its own cover
+/// art when Spotify provides one. Albums and artists come from the cache when they're in it;
+/// Liked Songs and playlists change, so they're refreshed.
+pub async fn resolve(api: Arc<Api>, sess: Sess, uri: &str, name: Option<String>) -> Result<(String, Option<String>, Vec<Track>), String> {
     if uri.starts_with("spotify:track:") {
         let session = ready(sess).await?;
         let t = batch_meta::<PbTrack>(&session, &[uri.to_string()], ExtensionKind::TRACK_V4).await?.remove(uri).ok_or("song not found")?;
         let t = pb_track(uri, &t);
-        return Ok((format!("{} — {}", t.name, t.artists), vec![t]));
+        return Ok((format!("{} — {}", t.name, t.artists), None, vec![t]));
     }
     if let Some(id) = uri.strip_prefix("spotify:episode:") {
         let v = api.get(&format!("{API}/episodes/{id}")).await?;
         let t = parse_episode(&v, None).ok_or("episode not found")?;
-        return Ok((format!("{} — {}", t.name, t.artists), vec![t]));
+        return Ok((format!("{} — {}", t.name, t.artists), None, vec![t]));
     }
     let cached = read_tracks(&tracks_path(&list_key(uri)));
     if is_show(uri) && cached.is_empty() {
@@ -511,7 +512,7 @@ pub async fn resolve(api: Arc<Api>, sess: Sess, uri: &str, name: Option<String>)
         // show's episodes would take a request per 50 of them
         let tracks = show_newest(&api, uri).await?;
         let name = name.unwrap_or_else(|| tracks.first().map_or("podcast".into(), |t| t.artists.clone()));
-        return if tracks.is_empty() { Err(format!("{name} has no episodes")) } else { Ok((name, tracks)) };
+        return if tracks.is_empty() { Err(format!("{name} has no episodes")) } else { Ok((name, None, tracks)) };
     }
     let changes = uri == "liked" || uri.starts_with("spotify:playlist:") || is_show(uri);
     let tracks = if changes || cached.is_empty() {
@@ -520,23 +521,25 @@ pub async fn resolve(api: Arc<Api>, sess: Sess, uri: &str, name: Option<String>)
     } else {
         cached
     };
-    let name = match name {
-        Some(n) => n,
-        None if uri == "liked" => "Liked Songs".into(),
+    let (name, cover) = match name {
+        Some(n) => (n, None),
+        None if uri == "liked" => ("Liked Songs".into(), None),
         None if uri.starts_with("spotify:playlist:") => {
-            get_playlist(&ready(sess).await?, uri).await.map_or("playlist".into(), |p| p.name().to_string())
+            get_playlist(&ready(sess).await?, uri)
+                .await
+                .map_or(("playlist".into(), None), |p| (p.name().to_string(), playlist_cover(&p)))
         }
         None if uri.starts_with("spotify:artist:") => {
             let by = tracks.iter().find(|t| id_uri("artist", t.artist_id).as_deref() == Some(uri));
-            format!("{} · all songs", by.map_or("artist", |t| &t.artists[..t.lead]))
+            (format!("{} · all songs", by.map_or("artist", |t| &t.artists[..t.lead])), None)
         }
-        None if is_show(uri) => tracks.first().map_or("podcast".into(), |t| t.artists.clone()),
-        None => tracks.first().map_or("album".into(), |t| t.album.clone()),
+        None if is_show(uri) => (tracks.first().map_or("podcast".into(), |t| t.artists.clone()), None),
+        None => (tracks.first().map_or("album".into(), |t| t.album.clone()), None),
     };
     if tracks.is_empty() {
         return Err(format!("{name} has no songs to play"));
     }
-    Ok((name, tracks))
+    Ok((name, cover, tracks))
 }
 
 #[cfg(test)]
@@ -575,6 +578,34 @@ mod tests {
         assert!(merge_newest(&episodes(&[9, 8]), &cached, 6).is_none()); // nothing in common yet
         assert!(merge_newest(&episodes(&[9, 8]), &[], 2).is_none());
     }
+
+    #[test]
+    fn playlist_cover_picks_picture_sizes_or_picture_bytes() {
+        let sizes = [("small", "https://img/small"), ("default", "https://img/default")];
+        assert_eq!(pick_playlist_cover(&sizes, &[0xab, 0xcd]).as_deref(), Some("https://img/default"));
+        let uri_size = [("large", "spotify:image:0123abcdef")];
+        assert_eq!(pick_playlist_cover(&uri_size, &[]).as_deref(), Some("https://i.scdn.co/image/0123abcdef"));
+        assert_eq!(pick_playlist_cover(&[], &[0xde, 0xad, 0xbe, 0xef]).as_deref(), Some("https://i.scdn.co/image/deadbeef"));
+        assert_eq!(pick_playlist_cover(&[], &[]), None);
+    }
+}
+
+fn pick_playlist_cover(sizes: &[(&str, &str)], picture: &[u8]) -> Option<String> {
+    let pick = ["default", "large", "xlarge", "small"]
+        .iter()
+        .find_map(|want| sizes.iter().find(|(name, url)| name == want && !url.is_empty()))
+        .or_else(|| sizes.iter().find(|(_, url)| !url.is_empty()));
+    if let Some((_, url)) = pick {
+        return Some(match url.strip_prefix("spotify:image:") {
+            Some(hex) => format!("https://i.scdn.co/image/{hex}"),
+            None => (*url).to_string(),
+        });
+    }
+    if !picture.is_empty() {
+        let hex: String = picture.iter().map(|b| format!("{b:02x}")).collect();
+        return Some(format!("https://i.scdn.co/image/{hex}"));
+    }
+    None
 }
 
 /// Spotify's radio for a song (`seed`): its playlist's uri and name ("… Radio"), and the
@@ -588,11 +619,18 @@ pub async fn radio_station(session: &Session, seed: &str) -> Result<(String, Str
     Ok((uri.to_string(), p.name().to_string(), p))
 }
 
+/// A playlist's own cover art (including Spotify's generated Radio covers), if Spotify provides one.
+pub fn playlist_cover(p: &librespot_metadata::Playlist) -> Option<String> {
+    let sizes: Vec<(&str, &str)> = p.attributes.picture_sizes.iter().map(|s| (s.target_name.as_str(), s.url.as_str())).collect();
+    pick_playlist_cover(&sizes, &p.attributes.picture)
+}
+
 /// What autoplay carries on with when a list runs out: the radio of the song that ended it,
-/// its uri, name and songs, that song itself left out (it has just played).
-pub async fn radio(sess: Sess, seed: &str) -> Result<(String, String, Vec<Track>), String> {
+/// its uri, name, cover and songs, that song itself left out (it has just played).
+pub async fn radio(sess: Sess, seed: &str) -> Result<(String, String, Option<String>, Vec<Track>), String> {
     let session = ready(sess).await?;
     let (uri, name, p) = radio_station(&session, seed).await?;
+    let cover = playlist_cover(&p);
     let uris: Vec<String> =
         p.contents.items.iter().filter(|it| matches!(it.id, SpotifyUri::Track { .. })).filter_map(|it| it.id.to_uri().ok()).filter(|u| u != seed).collect();
     let found = batch_meta::<PbTrack>(&session, &uris, ExtensionKind::TRACK_V4).await?;
@@ -600,11 +638,11 @@ pub async fn radio(sess: Sess, seed: &str) -> Result<(String, String, Vec<Track>
     if tracks.is_empty() {
         return Err("radio: no songs".into());
     }
-    Ok((uri, name, tracks))
+    Ok((uri, name, cover, tracks))
 }
 
 /// A playlist as Spotify has it now, from its uri.
-async fn get_playlist(session: &Session, uri: &str) -> Result<librespot_metadata::Playlist, String> {
+pub async fn get_playlist(session: &Session, uri: &str) -> Result<librespot_metadata::Playlist, String> {
     use librespot_metadata::Metadata;
     let uri = SpotifyUri::from_uri(uri).map_err(|e| e.to_string())?;
     librespot_metadata::Playlist::get(session, &uri).await.map_err(|e| format!("playlist: {e}"))

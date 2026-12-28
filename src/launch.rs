@@ -296,7 +296,7 @@ impl App {
                         Err(e) => Err(e),
                     };
                     let _ = reply.send(match station {
-                        Ok((uri, name, _)) => (0, radio_row(&uri, &name, &cover)),
+                        Ok((uri, name, p)) => (0, radio_row(&uri, &name, playlist_cover(&p).as_deref().unwrap_or(&cover))),
                         Err(e) => (1, e),
                     });
                 });
@@ -332,7 +332,7 @@ impl App {
         let (api, sess, reply) = (self.api.clone(), self.sess.subscribe(), reply.clone());
         self.rt.spawn(async move {
             let t = match resolve(api, sess.clone(), &uri, None).await {
-                Ok((_, mut t)) if !t.is_empty() => t.remove(0),
+                Ok((_, _, mut t)) if !t.is_empty() => t.remove(0),
                 Ok(_) => return drop(reply.send((1, "song not found".into()))),
                 Err(e) => return drop(reply.send((1, e))),
             };
@@ -367,8 +367,9 @@ impl App {
                 let portrait = portrait.as_deref().or(found.get(uri).map(String::as_str)).unwrap_or("");
                 rows.push(tsv_row(&[uri, name, "Artist", portrait, "0", "", "Artists"]));
             }
-            if let Some((uri, name, _)) = station {
-                rows.push(radio_row(&uri, &name, t.cover.as_deref().unwrap_or("")));
+            if let Some((uri, name, p)) = station {
+                let img = playlist_cover(&p).or_else(|| t.cover.clone());
+                rows.push(radio_row(&uri, &name, img.as_deref().unwrap_or("")));
             }
             let _ = reply.send((0, rows.join("\n")));
             for artist in unseen {
@@ -409,7 +410,7 @@ impl App {
             let album = uri.starts_with("spotify:album:");
             let _ = reply.send(match resolve(api, sess, &uri, None).await {
                 Err(e) => (1, e),
-                Ok((_, t)) => {
+                Ok((_, _, t)) => {
                     let row = |t: &Track| song(t, &t.artists, "", &if album && t.number > 0 { t.number.to_string() } else { String::new() });
                     let order = sort.order(&t);
                     let rows: Vec<String> = if order.is_empty() { t.iter().map(row).collect() } else { order.iter().map(|&i| row(&t[i])).collect() };

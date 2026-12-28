@@ -13,6 +13,7 @@ const TEMPLATE: &str = "\
 # quality = 320         # 96, 160 or 320 kbps
 # cache_gb = 1.5        # all spot keeps on disk: songs, covers, lists; 0 keeps no songs
 # normalize = true      # play every song at about the same loudness
+# crossfade = 0         # blend the end of a song into the next, 0 to 12 seconds; 0 is off
 # lastfm = true         # scrobble to Last.fm, once `spot setup` has connected it; false never calls it
 # autoplay = true       # when a list runs out, carry on with the last song's radio
 # connect = true        # show up in your other Spotify apps' device lists (Spotify Connect)
@@ -30,6 +31,7 @@ pub struct Settings {
     pub quality: u16, // kbps: 96, 160 or 320
     pub cache_gb: f64, // the whole cache on disk, songs filling what the rest leaves; 0 = no songs
     pub normalize: bool, // Spotify's loudness data evens out songs
+    pub crossfade: u8, // seconds to blend the end of a song into the next, 0 to 12; 0 = off
     pub lastfm: bool, // false: Last.fm is never called, even with keys saved
     pub autoplay: bool, // a list that runs out carries on with its last song's radio
     pub connect: bool, // a Spotify Connect device the other apps can play on and control
@@ -41,7 +43,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, lastfm: true, autoplay: true, connect: true, device_name: "spot".into(), fps: 30, menubar: true, themes: vec![] }
+        Settings { client_id: None, quality: 320, cache_gb: 1.5, normalize: true, crossfade: 0, lastfm: true, autoplay: true, connect: true, device_name: "spot".into(), fps: 30, menubar: true, themes: vec![] }
     }
 }
 
@@ -110,6 +112,8 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             },
             ("normalize", Value::Boolean(b)) => s.normalize = *b,
             ("normalize", _) => bad.push("normalize: true or false".into()),
+            ("crossfade", Value::Integer(n @ 0..=12)) => s.crossfade = *n as u8,
+            ("crossfade", _) => bad.push("crossfade: 0 to 12".into()),
             ("lastfm", Value::Boolean(b)) => s.lastfm = *b,
             ("lastfm", _) => bad.push("lastfm: true or false".into()),
             ("autoplay", Value::Boolean(b)) => s.autoplay = *b,
@@ -190,6 +194,7 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((s.quality, s.cache_gb), (d.quality, d.cache_gb));
         assert_eq!(s.normalize, d.normalize);
+        assert_eq!(s.crossfade, d.crossfade);
         assert_eq!(s.lastfm, d.lastfm);
         assert_eq!(s.menubar, d.menubar);
         assert_eq!(s.themes.len(), 1);
@@ -251,6 +256,21 @@ mod tests {
         assert!(!parse("lastfm = false").0.lastfm);
         assert_eq!(parse("lastfm = \"off\"").1.len(), 1);
         assert_eq!(parse("normalize = 1").1.len(), 1);
+    }
+
+    #[test]
+    fn crossfade() {
+        assert_eq!(Settings::default().crossfade, 0);
+        for n in 0..=12 {
+            let (s, bad) = parse(&format!("crossfade = {n}"));
+            assert!(bad.is_empty(), "{n}: {bad:?}");
+            assert_eq!(s.crossfade, n);
+        }
+        for bad in ["crossfade = -1", "crossfade = 13", "crossfade = 5.5", "crossfade = \"5\""] {
+            let (s, errs) = parse(bad);
+            assert_eq!(s.crossfade, 0, "{bad}");
+            assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+        }
     }
 
     #[test]

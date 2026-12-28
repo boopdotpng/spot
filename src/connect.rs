@@ -456,6 +456,7 @@ impl App {
                     (_, Some(false)) => Repeat::Off,
                     _ => self.repeat,
                 };
+                self.maybe_preload_next();
             }
             Remote::Queue(uri) => {
                 let uris = self.upnext.iter().map(|t| t.uri.clone()).chain([uri]).collect();

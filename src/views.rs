@@ -160,13 +160,14 @@ impl App {
     }
 
     /// A playlist a search found: one of theirs as from the sidebar, anyone else's by its uri.
-    pub fn open_found_playlist(&mut self, uri: String, name: String) {
+    pub fn open_found_playlist(&mut self, uri: String, name: String, cover: Option<String>) {
         if let Some(i) = self.playlists.iter().position(|p| p.uri() == uri) {
             self.open_playlist(i);
         } else {
             let key = uri.strip_prefix("spotify:playlist:").unwrap_or(&uri).to_string();
             let cached = self.cached_list(&key);
-            let v = self.new_view(key, name, Kind::Tracks);
+            let mut v = self.new_view(key, name, Kind::Tracks);
+            v.cover = cover;
             self.show_list(v, uri, cached);
         }
         self.focus = Focus::Tracks;
@@ -393,7 +394,7 @@ impl App {
                 Err(e) => Err(e),
             };
             let _ = tx.send(match station {
-                Ok((uri, name, _)) => Msg::Open { uri, name },
+                Ok((uri, name, p)) => Msg::Open { uri, name, cover: playlist_cover(&p).or_else(|| t.cover.clone()) },
                 Err(e) => Msg::Status(e),
             });
         });

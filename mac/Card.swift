@@ -8,14 +8,14 @@ import AppKit
 
 let width: CGFloat = 440  // the card's
 let margin: CGFloat = 34  // around the card, for its shadow
-let height: CGFloat = 328 + 2 * margin
+let height: CGFloat = 342 + 2 * margin
 let corner: CGFloat = 20
 let barH: CGFloat = 44
 let footH: CGFloat = 44
 let footTop = height - 2 * margin - footH
-let shelfTop: CGFloat = 146  // home: compact hero above, single clean cover shelf under
-let heroRect = CGRect(x: 18, y: 56, width: 76, height: 76)
-let heroX: CGFloat = 108
+let shelfTop: CGFloat = 158  // home: two-line hero above, single clean cover shelf under
+let heroRect = CGRect(x: 18, y: 56, width: 84, height: 84)
+let heroX: CGFloat = 116
 let bannerH: CGFloat = 54  // compact header banner inside an album, playlist, artist, queue, or ⌘P
 let bannerArtRect = CGRect(x: 18, y: barH + 7, width: 40, height: 40)
 let listX: CGFloat = 10
@@ -147,6 +147,9 @@ final class Card: NSView {
         let a = strong ? [1, 0.86, 0.74] : dark ? [0.97, 0.72, 0.50] : [0.90, 0.64, 0.48]
         return NSColor(white: dark ? 1 : 0, alpha: a[rank - 1])
     }
+    var placeholderInk: NSColor {
+        NSColor(white: dark ? 1 : 0, alpha: strong ? 0.78 : dark ? 0.58 : 0.52)
+    }
     var accent: NSColor {
         guard let l = light else { return ink(1) }
         return dark ? l.glow : l.inked
@@ -167,7 +170,7 @@ final class Card: NSView {
         guard l.home, !l.shelves.isEmpty else { return [] }
         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         var x = Shelf.lead
-        let y = shelfTop + 3
+        let y = shelfTop
         return l.shelves.enumerated().map { idx, range in
             let title = l.results[range.lowerBound].section == "Recent" ? "recent" : "playlists"
             let w = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 20
@@ -277,14 +280,14 @@ final class Card: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let r = l.home ? CGRect(x: heroX, y: 86, width: width - 18 - heroX, height: 3.5) : CGRect(x: 0, y: footTop, width: width, height: 2)
+        let r = l.home ? CGRect(x: heroX, y: 100, width: width - 18 - heroX, height: 3.5) : CGRect(x: 0, y: footTop, width: width, height: 2)
         progress.root.isHidden = l.now == nil || l.showHelp
         progress.color(accent, ink: ink(1))
         let at = scrub ?? l.now?.ratio ?? 0
         let left = l.now.flatMap { n in n.playing && scrub == nil && !l.closed ? Double(n.len) / 1000 * Double(1 - at) : nil }
         progress.run(r, at: at, left: left, held: spot == .progress || scrub != nil)
         progress.time.root.isHidden = !l.home || l.showHelp
-        progress.time.root.position = CGPoint(x: heroX, y: 92)
+        progress.time.root.position = CGPoint(x: heroX, y: 105.5)
         progress.time.ink(ink(2))
         tick()
     }
@@ -298,7 +301,7 @@ final class Card: NSView {
 
     var buttons: [(NSRect, String)] {
         if launcher?.home ?? true {
-            let y: CGFloat = 118
+            let y: CGFloat = 130
             func at(_ x: CGFloat, _ r: CGFloat) -> NSRect { NSRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r) }
             return [(at(heroX + 10, 12.5), "prev"), (at(heroX + 41, 14.5), "play"), (at(heroX + 72, 12.5), "next"),
                     (at(width - 18 - 94, 12.5), "shuffle"), (at(width - 18 - 66, 12.5), "repeat"),
@@ -382,7 +385,7 @@ final class Card: NSView {
         func wide(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
         if l.home {
             let w = width - 18 - heroX
-            return [heroRect, NSRect(x: heroX, y: 54, width: w, height: 28)]
+            return [heroRect, NSRect(x: heroX, y: 53, width: w, height: 42)]
         }
         let words = max(wide(n.name, .systemFont(ofSize: 12, weight: .semibold)), wide(n.artists, .systemFont(ofSize: 10.5)))
         return [NSRect(x: 14, y: footTop + 6, width: min(50 + words, buttons.last!.0.minX - 8) - 14, height: 32)]
@@ -669,40 +672,29 @@ final class Card: NSView {
         NSRect(x: inset, y: y, width: width - 2 * inset, height: 0.75).fill()
     }
 
-    /// Home hero: single-line title on the left, artist link on the right, scrubber + controls under.
+    /// Home hero: full-width title above artist link, scrubber + controls under.
     private func drawHero(_ l: Launcher) {
         let maxW = width - 18 - heroX
         guard let n = l.now else {
-            draw("nothing playing", at: NSRect(x: heroX, y: 70, width: maxW, height: 21), size: 17, weight: .bold, color: ink(1))
-            draw(l.note == nil ? "pick a cover below, or type to search." : "starting spot…", at: NSRect(x: heroX, y: 94, width: maxW, height: 17), size: 12, weight: .regular, color: ink(2))
+            draw("nothing playing", at: NSRect(x: heroX, y: 74, width: maxW, height: 21), size: 17, weight: .bold, color: ink(1))
+            draw(l.note == nil ? "pick a cover below, or type to search." : "starting spot…", at: NSRect(x: heroX, y: 98, width: maxW, height: 17), size: 12, weight: .regular, color: ink(2))
             return
         }
         let hot = spot == .now, opens = n.hit?.opens ?? false
         let rightEdge = width - 18
         let chevW: CGFloat = opens ? 12 : 0
         let capW: CGFloat = (opens && hot) ? capWidth("⌘o") + 5 : 0
-        let artistFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        let titleFont = NSFont.systemFont(ofSize: 17, weight: .bold)
-        let artistNat = ceil((n.artists as NSString).size(withAttributes: [.font: artistFont]).width)
-        let titleNat = ceil((n.name as NSString).size(withAttributes: [.font: titleFont]).width)
-        let gap: CGFloat = 12
-        let artistSpace: CGFloat
-        if titleNat + gap + artistNat + chevW + capW <= maxW {
-            artistSpace = artistNat
-        } else {
-            artistSpace = min(artistNat, max(64, maxW * 0.36 - chevW - capW))
-        }
-        let titleW = max(72, maxW - gap - artistSpace - chevW - capW)
-        draw(n.name, at: NSRect(x: heroX, y: 56, width: titleW, height: 22), size: 17, weight: .bold, color: ink(1))
 
-        let artistRight = rightEdge - chevW
-        draw(n.artists, at: NSRect(x: artistRight - artistSpace, y: 59.5, width: artistSpace, height: 16), size: 12.5, weight: .medium, color: ink(hot ? 1 : 2), align: .right)
+        draw(n.name, at: NSRect(x: heroX, y: 54, width: maxW, height: 21), size: 16, weight: .bold, color: ink(1))
+
+        let artistW = max(60, maxW - chevW - capW)
+        draw(n.artists, at: NSRect(x: heroX, y: 76, width: artistW, height: 16), size: 12.5, weight: .medium, color: ink(hot ? 1 : 2))
         if opens {
-            drawCentered(symbol("chevron.right", 9, .semibold, ink(hot ? 1 : 3)), at: NSPoint(x: rightEdge - 4, y: 67.5))
-            if hot { drawCap("⌘o", right: artistRight - artistSpace - 5, midY: 67.5) }
+            drawCentered(symbol("chevron.right", 9, .semibold, ink(hot ? 1 : 3)), at: NSPoint(x: rightEdge - 4, y: 84))
+            if hot { drawCap("⌘o", right: rightEdge - chevW - 5, midY: 84) }
         }
 
-        draw(mmss(n.len), at: NSRect(x: rightEdge - 50, y: 91.5, width: 50, height: 14), size: 10.5, weight: .medium, color: ink(2), align: .right, mono: true)
+        draw(mmss(n.len), at: NSRect(x: rightEdge - 50, y: 105, width: 50, height: 14), size: 10.5, weight: .medium, color: ink(2), align: .right, mono: true)
         accent.setFill()
         NSBezierPath(ovalIn: buttons.first { $0.1 == "play" }!.0).fill()
     }

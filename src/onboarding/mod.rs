@@ -117,7 +117,7 @@ pub fn again() -> i32 {
             if let Some(s) = &sample {
                 s.player.stop();
             }
-            if cli::client(vec!["quit".into()]) == 0 { cli::launch(true) } else { 1 }
+            if cli::client(vec!["quit".into()], false) == 0 { cli::launch(true) } else { 1 }
         }
         Ok(_) => 0,
         Err(e) => fail(e),

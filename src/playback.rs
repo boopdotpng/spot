@@ -3,6 +3,20 @@
 
 use crate::*;
 
+/// Effective crossfade duration (ms) for a pair of song lengths (0 = unknown), or 0 if off
+/// or too short to crossfade cleanly.
+fn crossfade_duration_ms(secs: u8, cur_ms: u64, next_ms: u64) -> u64 {
+    if secs == 0 || cur_ms == 0 {
+        return 0;
+    }
+    let mut cf = (secs.min(12) as u64) * 1000;
+    cf = cf.min(cur_ms / 2);
+    if next_ms > 0 {
+        cf = cf.min(next_ms / 2);
+    }
+    if cf < 500 { 0 } else { cf }
+}
+
 /// What to remember of an episode of `ms` left at `pos`: nothing just after its start, HEARD
 /// in its last minute (outros and credits, which nobody needs to come back for).
 fn progress_after(pos: u64, ms: u64) -> Option<u64> {
@@ -14,6 +28,10 @@ fn progress_after(pos: u64, ms: u64) -> Option<u64> {
 }
 
 impl App {
+    pub fn player(&self) -> &Arc<Player> {
+        &self.players[self.active]
+    }
+
     pub fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
         if let Some(q) = &mut self.queue {
@@ -21,6 +39,7 @@ impl App {
             q.reorder(self.shuffle, Some(cur));
         }
         self.queue_changed();
+        self.maybe_preload_next();
     }
 
     /// Reconnect a session that died (sleep, network change). Still connecting: nothing to do.
@@ -33,7 +52,9 @@ impl App {
         match self.rt.block_on(connect(&self.cache, None)) {
             Ok(s) => {
                 log::info!("reconnected");
-                self.player.set_session(s.clone());
+                for p in &self.players {
+                    p.set_session(s.clone());
+                }
                 self.start_connect(s.clone());
                 self.sess.send_replace(Some(s));
                 self.status.clear();
@@ -47,11 +68,33 @@ impl App {
 
     pub fn on_connected(&mut self, s: Session) {
         log::info!("audio session connected");
-        self.player.set_session(s.clone());
+        for p in &self.players {
+            p.set_session(s.clone());
+        }
         self.start_connect(s.clone());
-        self.sess.send_replace(Some(s));
+        self.sess.send_replace(Some(s.clone()));
         if self.status.starts_with("approve the audio session") {
             self.status.clear();
+        }
+        // refresh covers for external playlists/radios already in recent (which may have been
+        // cached with a track cover instead of Spotify's playlist/radio cover)
+        let external: Vec<String> = self
+            .recent
+            .iter()
+            .filter(|l| l.uri.starts_with("spotify:playlist:") && !self.playlists.iter().any(|p| p.uri() == l.uri))
+            .map(|l| l.uri.clone())
+            .collect();
+        if !external.is_empty() && !demo::on() {
+            let tx = self.tx.clone();
+            self.rt.spawn(async move {
+                for uri in external {
+                    if let Ok(p) = get_playlist(&s, &uri).await
+                        && let Some(cover) = playlist_cover(&p)
+                    {
+                        let _ = tx.send(Msg::RecentCover(uri, cover));
+                    }
+                }
+            });
         }
         // a song picked while connecting starts now. The one restored from last time waits for
         // play: loading it asks Spotify for its audio key, and those are rate-limited
@@ -71,8 +114,11 @@ impl App {
         }
         self.load_at = None;
         let Some(uri) = self.cur.clone() else { return };
-        log::debug!("load {uri:?} play {} at {}ms", self.want_play, self.pos_ms);
-        self.player.load(uri, self.want_play, self.pos_ms as u32);
+        log::debug!("load {uri:?} on deck {} play {} at {}ms", self.active, self.want_play, self.pos_ms);
+        if self.preloaded.as_ref().is_some_and(|(d, _)| *d == self.active) {
+            self.preloaded = None;
+        }
+        self.player().load(uri, self.want_play, self.pos_ms as u32);
         self.loaded = true;
     }
 
@@ -94,12 +140,14 @@ impl App {
             });
         }
         self.cur = Some(uri);
+        self.cur_ms = None;
         self.loaded = false;
         self.pos_ms = pos_ms;
         self.pos_at = None;
         self.plays += 1;
         self.heard = false;
         self.finished = false;
+        self.crossfade_armed = self.should_arm_crossfade(pos_ms, t.ms);
     }
 
     /// Remember where the playing episode has got to.
@@ -146,6 +194,7 @@ impl App {
         let Some(t) = self.now().cloned() else { return };
         log::info!("play {} ({} - {})", t.uri, t.name, t.artists);
         self.ensure_session();
+        self.stop_fading();
         self.reset_fade();
         self.save_progress();
         // an episode picks up where it was left; one heard to the end starts over
@@ -220,11 +269,17 @@ impl App {
     pub fn toggle(&mut self) {
         if self.want_play {
             self.want_play = false;
+            if let Some(until) = self.fade_until.take() {
+                self.fade_left = Some(until.saturating_duration_since(Instant::now()));
+            }
             if self.loaded {
                 self.fade(false);
             }
         } else if self.cur.is_some() {
             self.ensure_session();
+            if let Some(left) = self.fade_left.take() {
+                self.fade_until = Some(Instant::now() + left);
+            }
             if self.loaded {
                 self.want_play = true;
                 self.fade(true);
@@ -243,15 +298,25 @@ impl App {
         let id = self.fade_gen.fetch_add(1, SeqCst) + 1;
         self.fader.fade(up, if up { sink::IN_MS } else { sink::OUT_MS });
         if up {
-            self.player.play();
+            self.player().play();
+            if let Some(d) = self.fading {
+                self.players[d].play();
+            }
             return;
         }
-        let (fade_gen, player) = (self.fade_gen.clone(), self.player.clone());
+        let (fade_gen, active, fading) = (
+            self.fade_gen.clone(),
+            self.player().clone(),
+            self.fading.map(|d| self.players[d].clone()),
+        );
         self.rt.spawn(async move {
             // and a little more for the output's own buffer to play the silence through
             tokio::time::sleep(Duration::from_millis(sink::OUT_MS as u64 + 20)).await;
             if fade_gen.load(SeqCst) == id {
-                player.pause();
+                active.pause();
+                if let Some(f) = fading {
+                    f.pause();
+                }
             }
         });
     }
@@ -259,18 +324,22 @@ impl App {
     /// Cancel any fade, at full volume (new track starting).
     pub fn reset_fade(&mut self) {
         self.fade_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.fader.reset();
+        self.fader.reset(self.active);
         self.want_play = true;
     }
 
     pub fn seek_to(&mut self, ms: u64) {
+        self.stop_fading();
         if self.loaded {
-            self.player.seek(ms as u32);
+            self.player().seek(ms as u32);
             // say so now, not on librespot's Seeked: a client asking right after a seek (the
             // launcher, after ⌘←) would get the old position
             self.pos_at = self.playing.then(Instant::now);
         }
         self.pos_ms = ms;
+        let cur_ms = self.cur_duration_ms();
+        self.crossfade_armed = self.should_arm_crossfade(ms, cur_ms);
+        self.maybe_preload_next();
     }
 
     pub fn on_media(&mut self, ev: MediaEvent) {
@@ -303,7 +372,9 @@ impl App {
     /// Manual next/prev: show the new track right away (and silence the old one), but only load
     /// it once skipping settles; see SKIP_SETTLE.
     pub fn skip_soon(&mut self, d: isize) {
-        self.player.stop();
+        self.stop_fading();
+        self.fader.flush(self.active);
+        self.player().stop();
         self.load_at = Some(Instant::now() + SKIP_SETTLE);
         self.skip(d);
     }
@@ -320,7 +391,7 @@ impl App {
                 Some(after) => self.play_upcoming(after),
             };
         }
-        let q = Queue { sorted: self.view.order.clone(), ..Queue::new(self.view.queue_key(), self.view.queue_name(), self.view.tracks.clone()) };
+        let q = Queue { cover: self.view.cover.clone(), sorted: self.view.order.clone(), ..Queue::new(self.view.queue_key(), self.view.queue_name(), self.view.tracks.clone()) };
         self.play_queue(q, start);
     }
 
@@ -362,8 +433,14 @@ impl App {
         if key.contains(':') {
             return None; // a search, the queue, the podcast lists
         }
-        // one that isn't theirs (a radio) shows its first song's cover
-        let image = self.playlists.iter().find(|p| p.id.as_deref() == Some(key)).and_then(|p| p.image.clone()).or_else(|| first.and_then(|t| t.cover.clone()));
+        // one that isn't theirs (a radio or external playlist) uses its own cover if Spotify gave one
+        let image = self
+            .playlists
+            .iter()
+            .find(|p| p.id.as_deref() == Some(key))
+            .and_then(|p| p.image.clone())
+            .or_else(|| q.cover.clone())
+            .or_else(|| first.and_then(|t| t.cover.clone()));
         link(format!("spotify:playlist:{key}"), q.name.clone(), "Playlist".into(), image)
     }
 
@@ -388,6 +465,21 @@ impl App {
         let recent = &self.recent;
         self.recent_albums.retain(|uri, _| recent.iter().any(|r| &r.uri == uri));
         save_recent(&self.recent, &self.recent_albums);
+    }
+
+    /// Record the currently playing song into `played_history` once per play.
+    pub fn record_history(&mut self) {
+        if self.history_play == self.plays {
+            return;
+        }
+        let Some(t) = self.now().cloned() else { return };
+        self.history_play = self.plays;
+        if self.played_history.first().is_some_and(|p| p.uri == t.uri) {
+            return;
+        }
+        self.played_history.insert(0, t);
+        self.played_history.truncate(HISTORY_MAX);
+        save_tracks(&history_path(), &self.played_history);
     }
 
     /// A song heard for HEARD_MS goes into the recently played. Run from `tick`.
@@ -463,6 +555,7 @@ impl App {
 
     /// Keep up next views (open or in the history) showing what's coming as it changes.
     pub fn queue_changed(&mut self) {
+        self.maybe_preload_next();
         if self.view.key != QUEUE_KEY && !self.history.iter().chain(&self.ahead).any(|(v, _)| v.key == QUEUE_KEY) {
             return;
         }
@@ -547,11 +640,186 @@ impl App {
 
     pub fn cycle_repeat(&mut self) {
         self.repeat = self.repeat.next();
+        self.maybe_preload_next();
+    }
+
+    /// Change crossfade duration at runtime (0 to 12 seconds; 0 = off).
+    pub fn set_crossfade(&mut self, secs: u8) {
+        self.crossfade = secs.min(12);
+        let cur_ms = self.cur_duration_ms();
+        self.crossfade_armed = self.should_arm_crossfade(self.position(), cur_ms);
+        self.maybe_preload_next();
+    }
+
+    fn cur_duration_ms(&self) -> u64 {
+        self.cur_ms.filter(|&d| d > 0).or_else(|| self.now().map(|t| t.ms)).unwrap_or(0)
+    }
+
+    fn should_arm_crossfade(&self, pos_ms: u64, duration_ms: u64) -> bool {
+        let cf = crossfade_duration_ms(self.crossfade, duration_ms, 0);
+        cf == 0 || duration_ms == 0 || pos_ms < duration_ms.saturating_sub(cf)
+    }
+
+    /// Effective crossfade duration (ms) for transitioning from the current song to `up_next`,
+    /// or 0 when crossfade is off or doesn't apply (podcasts, no next track, very short tracks).
+    pub fn effective_crossfade_ms(&self) -> u64 {
+        let Some(cur) = self.now() else { return 0 };
+        let Some(next) = self.up_next() else { return 0 };
+        if cur.is_episode() || next.is_episode() {
+            return 0;
+        }
+        crossfade_duration_ms(self.crossfade, self.cur_duration_ms(), next.ms)
+    }
+
+    /// Position (ms) in the current song at which crossfade should begin, if armed.
+    fn crossfade_trigger_ms(&self) -> Option<u64> {
+        if !self.playing || !self.want_play || !self.crossfade_armed {
+            return None;
+        }
+        let cf = self.effective_crossfade_ms();
+        if cf == 0 {
+            return None;
+        }
+        let cur_ms = self.cur_duration_ms();
+        (cur_ms > 0).then(|| cur_ms.saturating_sub(cf))
+    }
+
+    /// Which deck should preload the next track: the other deck when crossfading, else active.
+    fn preload_deck(&self) -> usize {
+        if self.effective_crossfade_ms() > 0 { 1 - self.active } else { self.active }
+    }
+
+    pub fn preload_next(&mut self) {
+        if demo::on() {
+            return;
+        }
+        let Some(t) = self.up_next() else { return };
+        let Ok(u) = SpotifyUri::from_uri(&t.uri) else { return };
+        let deck = self.preload_deck();
+        if self.fading == Some(deck) {
+            return;
+        }
+        if self.preloaded.as_ref() == Some(&(deck, u.clone())) {
+            return;
+        }
+        log::debug!("preload {u:?} on deck {deck}");
+        self.players[deck].preload(u.clone());
+        self.preloaded = Some((deck, u));
+    }
+
+    /// Preload the upcoming track if we're within 30s of the end of the current one.
+    pub fn maybe_preload_next(&mut self) {
+        if !self.playing || !self.want_play {
+            return;
+        }
+        let cur_ms = self.cur_duration_ms();
+        if cur_ms > 0 && cur_ms.saturating_sub(self.position()) <= 30_000 {
+            self.preload_next();
+        }
+    }
+
+    /// Stop and clean up the fading-out deck, restoring the active deck to full solo volume.
+    pub fn stop_fading(&mut self) {
+        let Some(d) = self.fading.take() else { return };
+        self.fade_until = None;
+        self.fade_left = None;
+        self.fader.flush(d);
+        self.fader.set_solo(self.active);
+        self.players[d].stop();
+        if self.preloaded.as_ref().is_some_and(|(pd, _)| *pd == d) {
+            self.preloaded = None;
+        }
+        self.maybe_preload_next();
+    }
+
+    /// Advance the queue to what `up_next()` names (for crossfading). Returns false if nothing's next.
+    fn advance_for_crossfade(&mut self) -> bool {
+        if self.repeat == Repeat::One {
+            return self.now().is_some();
+        }
+        if !self.upnext.is_empty() {
+            self.queued = Some(self.upnext.remove(0));
+            self.retried = false;
+            return true;
+        }
+        let Some(q) = &mut self.queue else { return false };
+        if q.pos + 1 < q.order.len() {
+            q.pos += 1;
+            self.queued = None;
+            self.retried = false;
+            true
+        } else if self.repeat == Repeat::All && !self.shuffle && !q.order.is_empty() {
+            q.pos = 0;
+            self.queued = None;
+            self.retried = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn start_crossfade(&mut self) {
+        let cf_ms = self.effective_crossfade_ms();
+        if cf_ms == 0 {
+            return;
+        }
+        self.crossfade_armed = false;
+        self.stop_fading();
+        self.save_progress();
+        if !self.advance_for_crossfade() {
+            return;
+        }
+        let Some(t) = self.now().cloned() else { return };
+        let from = self.active;
+        let to = 1 - from;
+        log::info!("crossfade ({cf_ms}ms) deck {from} -> {to}: {} ({} - {})", t.uri, t.name, t.artists);
+        self.ensure_session();
+        self.active = to;
+        self.fading = Some(from);
+        self.fade_until = Some(Instant::now() + Duration::from_millis(cf_ms + 1500));
+        self.fade_left = None;
+        self.fader.flush(to);
+        self.fader.start_crossfade(from, to, cf_ms as u32);
+        self.set_cur(&t, 0);
+        self.want_play = true;
+        self.load_cur();
+        self.queue_changed();
+        self.sync_media();
+    }
+
+    /// Check whether an active crossfade finished or a new one is due to begin.
+    pub fn tick_crossfade(&mut self) {
+        if let Some(d) = self.fading {
+            let expired = self.playing && self.fade_until.is_some_and(|u| Instant::now() >= u);
+            if self.fader.is_fade_done(d) || expired {
+                self.stop_fading();
+            }
+        }
+        if let Some(at_ms) = self.crossfade_trigger_ms()
+            && self.position() >= at_ms
+        {
+            self.start_crossfade();
+        }
+    }
+
+    /// Earliest instant `tick_crossfade` needs to run.
+    pub fn next_crossfade_wake(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let trigger = self.crossfade_trigger_ms().map(|at_ms| {
+            now + Duration::from_millis(at_ms.saturating_sub(self.position()) + 5)
+        });
+        let finish = if self.fading.is_some() && self.playing {
+            let poll = now + Duration::from_millis(250);
+            Some(self.fade_until.map_or(poll, |u| u.min(poll)))
+        } else {
+            None
+        };
+        [trigger, finish].into_iter().flatten().min()
     }
 
     pub fn skip(&mut self, d: isize) {
         // a list running out forward goes on to this song's radio (autoplay)
-        let seed = self.now().filter(|t| d > 0 && !t.is_episode()).map(|t| t.uri.clone());
+        let seed = self.now().filter(|t| d > 0 && !t.is_episode()).map(|t| (t.uri.clone(), t.cover.clone()));
         if d > 0 && !self.upnext.is_empty() {
             self.queued = Some(self.upnext.remove(0));
             self.queue_changed();
@@ -588,8 +856,9 @@ impl App {
 
     /// Nothing left to play: stop, paused on the last song (play starts it again), and with
     /// autoplay on, fetch the radio of `seed` to carry on with.
-    fn run_out(&mut self, seed: Option<String>) {
-        self.player.stop();
+    fn run_out(&mut self, seed: Option<(String, Option<String>)>) {
+        self.stop_fading();
+        self.player().stop();
         self.playing = false;
         self.want_play = false;
         self.finished = true;
@@ -597,8 +866,8 @@ impl App {
         self.loaded = false;
         self.pos_ms = 0;
         self.pos_at = None;
-        if let Some(seed) = seed.filter(|_| self.settings.autoplay) {
-            self.start_radio(seed);
+        if let Some((seed, seed_cover)) = seed.filter(|_| self.settings.autoplay) {
+            self.start_radio(seed, seed_cover);
         }
     }
 
@@ -623,19 +892,32 @@ impl App {
         self.cache.save_volume(self.vol);
     }
 
-    pub fn on_player(&mut self, ev: PlayerEvent) {
+    pub fn on_player(&mut self, deck: usize, ev: PlayerEvent) {
+        if deck != self.active {
+            log::debug!("fading deck {deck} event: {ev:?}");
+            return;
+        }
         let sync = matches!(
             ev,
             PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } | PlayerEvent::Stopped { .. } | PlayerEvent::Seeked { .. }
         );
         let is_cur = |id: &SpotifyUri, cur: &Option<SpotifyUri>| cur.as_ref() == Some(id);
-        log::debug!("player event: {ev:?}");
+        log::debug!("player deck {deck} event: {ev:?}");
         match ev {
+            PlayerEvent::TrackChanged { audio_item } if is_cur(&audio_item.track_id, &self.cur) => {
+                if audio_item.duration_ms > 0 {
+                    self.cur_ms = Some(audio_item.duration_ms as u64);
+                    if self.pos_ms > 0 {
+                        self.crossfade_armed = self.should_arm_crossfade(self.pos_ms, audio_item.duration_ms as u64);
+                    }
+                }
+            }
             PlayerEvent::Playing { track_id, position_ms, .. } if is_cur(&track_id, &self.cur) => {
                 self.playing = true;
                 self.fails = 0;
                 self.pos_ms = position_ms as u64;
                 self.pos_at = Some(Instant::now());
+                self.record_history();
                 if self.status.starts_with("can't play") {
                     self.status.clear();
                 }
@@ -666,11 +948,7 @@ impl App {
                 self.pos_at = self.playing.then(Instant::now);
             }
             PlayerEvent::TimeToPreloadNextTrack { track_id, .. } if is_cur(&track_id, &self.cur) => {
-                if let Some(t) = self.up_next()
-                    && let Ok(u) = SpotifyUri::from_uri(&t.uri)
-                {
-                    self.player.preload(u);
-                }
+                self.preload_next();
             }
             PlayerEvent::EndOfTrack { track_id, .. } if is_cur(&track_id, &self.cur) => {
                 self.save_progress();
@@ -681,6 +959,7 @@ impl App {
                 }
             }
             PlayerEvent::Unavailable { track_id, .. } if is_cur(&track_id, &self.cur) => {
+                self.stop_fading();
                 self.pause_listen();
                 // librespot logs the actual reason (key / file / CDN error) just before this
                 let track = self.now();
@@ -748,6 +1027,20 @@ mod tests {
         let mut q = Queue::new("spotify:show:x".into(), String::new(), tracks.clone());
         q.reorder(true, Some(2));
         assert_eq!((q.order.as_slice(), q.pos), (&[0, 1, 2, 3, 4][..], 2));
+    }
+
+    #[test]
+    fn crossfade_duration_clamps_to_half_of_short_tracks() {
+        assert_eq!(crossfade_duration_ms(0, 180_000, 180_000), 0);
+        assert_eq!(crossfade_duration_ms(5, 0, 180_000), 0);
+        assert_eq!(crossfade_duration_ms(5, 180_000, 180_000), 5_000);
+        assert_eq!(crossfade_duration_ms(12, 180_000, 180_000), 12_000);
+        assert_eq!(crossfade_duration_ms(15, 180_000, 180_000), 12_000);
+        // short track: capped at half the shorter song
+        assert_eq!(crossfade_duration_ms(5, 6_000, 180_000), 3_000);
+        assert_eq!(crossfade_duration_ms(5, 180_000, 4_000), 2_000);
+        // ultra-short (< 1s): skipped rather than a sub-500ms blip
+        assert_eq!(crossfade_duration_ms(5, 800, 180_000), 0);
     }
 
     fn parse_tracks(n: usize) -> Vec<Track> {

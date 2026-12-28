@@ -232,7 +232,7 @@ final class AmbientLight {
 /// Scales smoothly between hero, banner, and footer sizes.
 @MainActor
 final class Artwork {
-    static let side: CGFloat = 76
+    static let side: CGFloat = 84
     let root = CALayer()
     private let halo = CAGradientLayer()
     private let shade = CALayer()
@@ -360,7 +360,7 @@ final class Shelf {
     }
 
     /// Top Y of the single cover row.
-    func coverTop(_ s: Int = 0) -> CGFloat { shelfTop + 37 }
+    func coverTop(_ s: Int = 0) -> CGFloat { shelfTop + 40 }
 
     /// Center Y of the cover square.
     func centerY(_ s: Int = 0) -> CGFloat { coverTop(s) + Shelf.side / 2 }

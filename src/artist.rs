@@ -294,7 +294,7 @@ impl App {
                 let by = self.release_by(&l);
                 self.open_album(l.uri, l.name, by);
             }
-            Section::Playlists => self.open_found_playlist(l.uri, l.name),
+            Section::Playlists => self.open_found_playlist(l.uri, l.name, l.image),
             Section::Shows => self.open_show(l.uri, l.name, None),
             // a search's "more by": the top result's artist's
             Section::Appears if self.view.is_search_all() => {
