@@ -477,6 +477,16 @@ final class Card: NSView {
         refresh()
     }
 
+    /// The search field only takes the mouse over its text; the rest of the bar is the card's, to
+    /// drag the window by (a right click still gets the field's menu, for paste).
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let hit = super.hitTest(p)
+        guard let field = launcher?.field, let hit, hit.isDescendant(of: field) else { return hit }
+        if let e = NSApp.currentEvent, e.type == .rightMouseDown || (e.type == .leftMouseDown && e.modifierFlags.contains(.control)) { return hit }
+        let at = convert(p, from: superview)
+        return field.textRect.contains(at) && spot(at: at) == .none ? hit : self
+    }
+
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let queue = e.modifierFlags.contains(.command)
@@ -542,6 +552,10 @@ final class Card: NSView {
             default: launcher.togglePlay()
             }
         case .none:
+            // past the end of the typed text, a click still puts the cursor there
+            if launcher.field.frame.contains(p), let editor = launcher.field.currentEditor() {
+                editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+            }
             window?.performDrag(with: e)
         }
     }

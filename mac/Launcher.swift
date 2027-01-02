@@ -30,10 +30,30 @@ final class Panel: NSPanel {
 final class Field: NSTextField {
     override var acceptsFirstResponder: Bool { true }
     override var allowsVibrancy: Bool { false }
+    override func resetCursorRects() {} // Editor sets the cursor
+
+    /// Where the typed text is (nothing, when empty): the mouse edits it there. Anywhere else the
+    /// bar moves the window.
+    var textRect: NSRect {
+        guard !stringValue.isEmpty, let font else { return .zero }
+        let w = ceil((stringValue as NSString).size(withAttributes: [.font: font]).width) + 8
+        return NSRect(x: frame.minX, y: frame.minY, width: min(w, frame.width), height: frame.height)
+    }
 }
 
 final class Editor: NSTextView {
     override var allowsVibrancy: Bool { false }
+
+    /// The I-beam over the typed text only.
+    private func cursor(_ e: NSEvent) -> Bool {
+        guard let card = (window?.delegate as? Launcher)?.card, NSMouseInRect(convert(e.locationInWindow, from: nil), visibleRect, isFlipped) else { return false }
+        let p = card.convert(e.locationInWindow, from: nil)
+        if card.launcher.field.textRect.contains(p), card.spot(at: p) == .none { return false }
+        (card.spot(at: p) == .none ? NSCursor.arrow : NSCursor.pointingHand).set()
+        return true
+    }
+    override func mouseMoved(with e: NSEvent) { if !cursor(e) { super.mouseMoved(with: e) } }
+    override func cursorUpdate(with e: NSEvent) { if !cursor(e) { super.cursorUpdate(with: e) } }
 }
 
 @MainActor

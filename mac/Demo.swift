@@ -389,6 +389,14 @@ enum Demo {
             check(l.inside?.parent.uri == "spotify:track:0" && l.field.stringValue.isEmpty, "⌃O opens now playing without inserting a newline")
             press(kVK_LeftArrow)
             check(l.home, "← goes back home from ⌃O")
+            func bar(_ x: CGFloat) -> NSView? {
+                l.card.hitTest(l.card.convert(NSPoint(x: x, y: barH / 2), to: l.card.superview))
+            }
+            check([20, 50, 200, width - 30].allSatisfy { bar($0) === l.card }, "the empty search bar drags the window all along")
+            l.field.stringValue = "abc"
+            check(bar(50)?.isDescendant(of: l.field) ?? false, "the mouse edits what's typed")
+            check(bar(200) === l.card, "past what's typed, the bar drags the window")
+            l.field.stringValue = ""
             l.card.trackMouse(NSPoint(x: heroX + 20, y: heroRect.minY + 14))
             await wait(0.2)
             shoot("now-hover")

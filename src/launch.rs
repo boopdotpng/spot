@@ -9,8 +9,9 @@
 
 use crate::{ctl::{Fail, Reply, Then}, *};
 
-/// Songs heard from one album that show as the album among the recently played.
-const ALBUM_AFTER: usize = 3;
+/// Recently played entries from one album (its songs, and the album itself) that show as just the
+/// album.
+const ALBUM_AFTER: usize = 2;
 
 /// Popular songs atop an artist's page in the launcher, before their discography.
 const ARTIST_TOP: usize = 3;
@@ -60,9 +61,9 @@ fn release_row(l: &Link, section: &str) -> String {
     tsv_row(&[&l.uri, &l.name, &sub, l.image.as_deref().unwrap_or(""), "0", "", section, "", year])
 }
 
-/// The recently played, newest first, as one section: an album with ALBUM_AFTER or more of its
-/// songs heard lately is the album instead, where the newest of them is (and once, even if it
-/// was played as an album too). `albums`: the album each song is on, by the song's uri. `now`:
+/// The recently played, newest first, as one section: an album with ALBUM_AFTER or more
+/// entries (songs of its heard lately, or itself played as an album) is there once, as the album,
+/// where the newest of them is. `albums`: the album each song is on, by the song's uri. `now`:
 /// the song playing, which is left out: it's on show already, and the first here is the one before.
 fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>, now: Option<&str>) -> Vec<String> {
     recent_links(recent, albums, now).iter().map(|l| link_row(l, "Recent")).collect()
@@ -71,8 +72,8 @@ fn recent_rows(recent: &[Link], albums: &HashMap<String, Link>, now: Option<&str
 /// Those as links (the TUI's wall shows them too).
 pub fn recent_links(recent: &[Link], albums: &HashMap<String, Link>, now: Option<&str>) -> Vec<Link> {
     let mut heard: HashMap<&str, usize> = HashMap::new();
-    for a in recent.iter().filter_map(|l| albums.get(&l.uri)) {
-        *heard.entry(a.uri.as_str()).or_default() += 1;
+    for l in recent {
+        *heard.entry(albums.get(&l.uri).unwrap_or(l).uri.as_str()).or_default() += 1;
     }
     let mut shown = HashSet::new();
     let mut rows = vec![];
@@ -641,11 +642,14 @@ mod liked_tests {
         let link = |uri: &str, sub: &str| Link { uri: uri.into(), name: uri.into(), sub: sub.into(), single: false, image: None };
         let song = |n: &str| link(&format!("spotify:track:{n}"), "Song · OneRepublic");
         let native = link("spotify:album:native", "Album · OneRepublic");
-        let recent = [song("solo"), link("spotify:playlist:p", "Playlist"), song("a"), song("b"), native.clone(), song("c"), song("x"), song("y")];
+        let lone = link("spotify:album:lone", "Album · Someone");
+        let recent = [song("solo"), link("spotify:playlist:p", "Playlist"), song("a"), song("b"), native.clone(), song("c"), song("x"), song("y"), song("z"), lone.clone(), song("w")];
         let mut albums: HashMap<String, Link> = ["a", "b", "c"].iter().map(|n| (format!("spotify:track:{n}"), native.clone())).collect();
         let other = link("spotify:album:other", "Album · Someone");
         albums.insert("spotify:track:x".into(), other.clone());
         albums.insert("spotify:track:y".into(), other);
+        albums.insert("spotify:track:z".into(), lone); // one song, and the album itself
+        albums.insert("spotify:track:w".into(), link("spotify:album:once", "Album · Someone"));
         // playing, a song goes; its album stays for the others heard from it
         let first = |now: &str| recent_links(&recent, &albums, Some(now))[0].uri.clone();
         assert_eq!(first("spotify:track:solo"), "spotify:playlist:p");
@@ -656,8 +660,9 @@ mod liked_tests {
             ["spotify:track:solo", "spotify:track:solo", "OneRepublic"],
             ["spotify:playlist:p", "spotify:playlist:p", "Playlist"],
             ["spotify:album:native", "spotify:album:native", "Album · OneRepublic"],
-            ["spotify:track:x", "spotify:track:x", "OneRepublic"],
-            ["spotify:track:y", "spotify:track:y", "OneRepublic"],
+            ["spotify:album:other", "spotify:album:other", "Album · Someone"],
+            ["spotify:album:lone", "spotify:album:lone", "Album · Someone"],
+            ["spotify:track:w", "spotify:track:w", "OneRepublic"],
         ]);
         assert!(rows.iter().all(|r| r.split('\t').nth(6) == Some("Recent")));
     }
